@@ -1,0 +1,7 @@
+FFmpeg WebAssembly • @ffmpeg/core 0.12.10, single-thread UMD
+Unmodified distribution (WASM transport is gzip compressed).
+GNU GPL version 2 or later. See COPYING.txt.
+Package: https://registry.npmjs.org/@ffmpeg/core/-/core-0.12.10.tgz
+Source and build scripts: https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v0.12.10
+FFmpeg source: https://github.com/FFmpeg/FFmpeg
+x264 source: https://code.videolan.org/videolan/x264
