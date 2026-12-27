@@ -178,6 +178,7 @@ async function model(raw) {
 
 const pos = (x, y, z) => new T.Vector3(x, z, -y);
 const views = {
+  bike:[pos(-1.47,-.682,1.16),pos(-2.89,-2.53,.29),'左邊欄杆 · 紅色單車',mobile?75:46],
   front: [pos(0,-2.64,1.00), pos(0,1.33,1.02), '街市走廊', mobile?77:61],
   sign: [pos(0,-2.58,2.06), pos(0,-.215,3.015), '門口招牌', 49],
   inside: [pos(.15,.43,1.57), pos(.15,4.04,1.48), '舖內'],
@@ -956,6 +957,7 @@ function distanceTo(p,x,y) {
 function canWalk(x,z,filming=false){
   if(filming&&z>=2.53&&z<=7.5&&x>=-3.9&&x<=3.7)return true;
   const y=-z;
+  if(!filming&&Math.abs(x+2.91)<1.01&&z>2.17)return false;
   if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.44)return false;
   if(x < -7.70){
     if(x < -8.34)return x>-11.974 && Math.abs(y+1.74)<1.825;
@@ -1190,6 +1192,120 @@ async function main() {
   const geometry=await model(sceneData);
   sceneData=null;
   scene.add(geometry);findTreads(geometry);
+  // Parked at the west end of the rail. Batch the small parts by finish.
+  function marketBike(){
+    const bike=new T.Group(),V=(...a)=>new T.Vector3(...a),up=V(0,1,0),batches=new Map();
+    const paint=0xb61921,rubber=0x171819,metal=0xabb1b6,black=0x303234,leather=0x44291c;
+    function part(g,c,center){
+      if(center)g.translate(...center);
+      const m=batches.get(c)||{p:[],n:[],i:[]},offset=m.p.length/3;
+      for(const index of g.index.array)m.i.push(index+offset);
+      m.p.push(...g.attributes.position.array);m.n.push(...g.attributes.normal.array);
+      batches.set(c,m);g.dispose();
+    }
+    function rod(a,b,r,c=metal){
+      const d=V(...b).sub(V(...a)),len=d.length();
+      const g=new T.CylinderGeometry(r,r,len,r<.006?5:10);
+      g.applyQuaternion(new T.Quaternion().setFromUnitVectors(up,d.normalize()));
+      part(g,c,V(...a).lerp(V(...b),.5).toArray());
+    }
+    function curve(points,r,c=metal){
+      part(new T.TubeGeometry(new T.CatmullRomCurve3(points.map(a=>V(...a))),20,r,7),c);
+    }
+    const box=(a,b,c)=>part(new T.BoxGeometry(...b),c,a);
+    const oval=(a,b,c)=>part(new T.SphereGeometry(1,18,10).scale(...b),c,a);
+    for(const x of [-.53,.53]){
+      const hub=[x,.314,0],rear=x<0;
+      for(const [r,t,c] of [[.293,.021,rubber],[.271,.009,metal],[.287,.003,0xd4b998]])
+        part(new T.TorusGeometry(r,t,9,52),c,hub);
+      for(let i=0;i<28;i++){
+        const a=i*Math.PI/14;
+        rod([x,.314,i%2?.027:-.027],[x+.27*Math.cos(a),.314+.27*Math.sin(a),0],.00145);
+      }
+      rod([x,.314,-.067],[x,.314,.067],.022);
+      const mudguard=new T.TorusGeometry(.332,.021,8,35,2.47);
+      mudguard.scale(1,1,1.48).rotateZ(rear?.8:-.14);part(mudguard,paint,hub);
+      box([x-.179,.361,0],[.057,.024,.014],0xff9a24);
+      for(const s of [-1,1]){
+        const end=[x,.314,s*.041];
+        rod(end,[x+Math.sign(x)*.327,.354,s*.018],.0035);
+        if(rear){
+          rod(end,[-.116,.674,0],.011,paint);
+          rod(end,[-.051,.301,0],.012,paint);
+          rod(end,[-.697,.705,s*.061],.006);
+          rod(end,[-.372,.705,s*.061],.006);
+          rod([-.732,.705,s*.061],[-.136,.705,s*.061],.007);
+        }else{
+          curve([end,[.486,.365,s*.044],[.396,.616,s*.036],[.39,.645,0]],.014,paint);
+          rod(end,[.61,.712,s*.103],.005);
+        }
+      }
+    }
+    for(let i=0;i<6;i++)rod([-.732+i*.082,.705,-.06],[-.732+i*.082,.705,.06],.005);
+    box([-.753,.686,0],[.024,.045,.086],0x991018);
+    const crank=[-.051,.301,0];
+    rod(crank,[-.14,.73,0],.021,paint);
+    rod([-.14,.73,0],[-.166,.846,0],.015);
+    curve([crank,[.094,.352,0],[.278,.513,0],[.394,.65,0]],.026,paint);
+    curve([[-.094,.489,0],[.076,.486,0],[.21,.571,0],[.365,.748,0]],.017,paint);
+    rod([.401,.608,0],[.337,.83,0],.027,paint);
+    rod([.389,.648,0],[.378,.684,0],.028,0xf8dfb1);
+    rod([.333,.846,0],[.302,.967,0],.013);
+    rod([.36,.755,0],[.326,.86,0],.014);
+    oval([-.158,.848,0],[.111,.036,.093],leather);
+    oval([-.072,.85,0],[.089,.022,.041],leather);
+    rod([-.53,.314,-.059],[-.051,.301,-.059],.035,paint);
+    rod([-.051,.301,-.073],[-.051,.301,-.047],.089,paint);
+    part(new T.TorusGeometry(.071,.004,6,28),metal,[-.051,.301,-.074]);
+    for(const s of [-1,1]){
+      const pedal=[-.05+.123*s,.301-.081*s,s*.086];
+      rod([-.051,.301,s*.083],pedal,.011);
+      box([pedal[0],pedal[1],s*.123],[.071,.023,.095],rubber);
+      box([pedal[0]+.036,pedal[1],s*.123],[.003,.012,.061],0xe79119);
+      curve([[.302,.967,0],[.301,.994,s*.115],[.251,1.037,s*.186],[.18,1.039,s*.217]],.011);
+      rod([.202,1.04,s*.208],[.085,1.04,s*.245],.018,leather);
+      rod([.208,1.025,s*.201],[.128,.996,s*.258],.006);
+      curve([[.21,1.025,s*.2],[.366,.922,s*.126],[.26,.761,s*.065],[.396,.598,s*.04]],.0038,rubber);
+    }
+    oval([.204,1.065,-.182],[.024,.021,.024],metal);
+    box([.596,.708,0],[.302,.014,.32],black);
+    for(const s of [-1,1]){
+      for(let i=0;i<=16;i++){
+        const t=(i-8)/8;
+        rod([.596+.15*t,.71,.16*s],[.596+.185*t,.961,.195*s],.0027,black);
+        rod([.596+.15*s,.71,.16*t],[.596+.185*s,.961,.195*t],.0027,black);
+      }
+      for(let i=0;i<=9;i++){
+        const k=i/9,w=.15+.035*k,h=.16+.035*k,y=.71+.251*k,r=i===9?.006:.0024;
+        rod([.596-w,y,s*h],[.596+w,y,s*h],r,black);
+        rod([.596+s*w,y,-h],[.596+s*w,y,h],r,black);
+      }
+    }
+    oval([.76,.688,0],[.036,.032,.034],metal);
+    oval([.789,.688,0],[.01,.024,.026],0xfdf4ce);
+    rod([-.25,.294,-.062],[-.34,.017,-.216],.009,black);
+    for(const [color,m] of batches){
+      const g=new T.BufferGeometry();
+      g.setAttribute('position',new T.Float32BufferAttribute(m.p,3));
+      g.setAttribute('normal',new T.Float32BufferAttribute(m.n,3));g.setIndex(m.i);
+      bike.add(new T.Mesh(g,new T.MeshStandardMaterial({color,roughness:color===paint?.27:color===metal?.35:.74,metalness:color===metal?.74:.13})));
+    }
+    bike.name='Market · red city bicycle';
+    bike.position.set(-2.91,-.248,2.532);bike.rotation.x=.045;
+    scene.add(bike);
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
+    const ctx=canvas.getContext('2d'),gradient=ctx.createRadialGradient(32,32,0,32,32,32);
+    gradient.addColorStop(0,'rgba(32,21,13,.72)');gradient.addColorStop(1,'rgba(32,21,13,0)');
+    ctx.fillStyle=gradient;ctx.fillRect(0,0,64,64);
+    const shadow=new T.MeshBasicMaterial({map:new T.CanvasTexture(canvas),transparent:true,depthWrite:false});
+    const plane=new T.PlaneGeometry(1,1);
+    for(const [x,z,w,h] of [[0,0,2.2,.41],[-.53,0,.38,.115],[.53,0,.38,.115],[-.34,-.216,.1,.064]]){
+      const shade=new T.Mesh(plane,shadow);
+      shade.rotation.x=-Math.PI/2;shade.scale.set(w,h,1);shade.position.set(-2.91+x,-.246,2.532+z);scene.add(shade);
+    }
+  }
+  marketBike();
+
   // The corridor wall behind the photographer, including its attached fittings.
   const oppositeWall=geometry.children.filter(o=>o.visible&&/^(Market passage opposite masonry|Worn corridor kickboard|Wall mounted corridor rail|Short rail wall bracket|Recessed passage masonry|Market service door|Service door (?:top trim|edge|handle)|Market passage ceiling return|Market reveal return|Market recess under soffit)/.test(o.name));
 
@@ -3131,6 +3247,83 @@ async function main() {
   let focusKeys=[],focusSelection=new Set();
   let frames=[],activeKey=0,seek=null,timelineClipboard=null;
   // Track flags belong to an edit. Shots and undo checkpoints retain immutable copies.
+  // BEGIN PostOfficeCam/visibility.mjs
+// Stable actor IDs share the timeline's flags. Never mutate a saved shot.
+function setActorVisibility(flags, actors, ids, visible) {
+  const requested = new Set(ids);
+  let next = flags;
+  for (const {id} of actors) {
+    if (!requested.has(id) || !flags[id]?.off === visible) continue;
+    if (next === flags) next = {...flags};
+    const state = {...flags[id]};
+    if (visible) delete state.off;
+    else state.off = true;
+    if (Object.keys(state).length) next[id] = state;
+    else delete next[id];
+  }
+  return next;
+}
+
+// One host commit per click, including Show all / Hide all. The host supplies
+// the trigger and a collapsible region, and calls sync on load/undo/track edits.
+function mountActorVisibility({trigger, panel, actors, change}) {
+  const doc = panel.ownerDocument;
+  const ids = actors.map(a => a.id);
+  const button = (label, fn) => {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.onclick = fn;
+    panel.append(b);
+    return b;
+  };
+  const eye = on => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" width="18" height="18" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>' +
+    (on ? '' : '<path d="M3 3l18 18"/>') + '</svg>';
+  panel.replaceChildren();
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', '人物顯示');
+  trigger.setAttribute('aria-controls', panel.id);
+  function expand(open) {
+    panel.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+  }
+  expand(false);
+  trigger.onclick = () => expand(panel.hidden);
+  const count = doc.createElement('span');
+  count.setAttribute('aria-live', 'polite');
+  trigger.innerHTML = eye(true);
+  trigger.append('人物顯示', count);
+  const rows = actors.map(({id, name}) => {
+    const b = button(name, () => change([id], b.getAttribute('aria-checked') !== 'true'));
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-label', name);
+    const icon = doc.createElement('span');
+    b.prepend(icon);
+    return {id, b, icon, name};
+  });
+  const show = button('全部顯示', () => change(ids, true));
+  const hide = button('全部隱藏', () => change(ids, false));
+  const close = button('完成', () => { expand(false); trigger.focus(); });
+  close.className = 'pocDone';
+  return function sync(flags, busy = false) {
+    let n = 0;
+    for (const {id, b, icon, name} of rows) {
+      const on = !flags[id]?.off;
+      if (on) n++;
+      if (b.getAttribute('aria-checked') !== String(on)) {
+        b.setAttribute('aria-checked', String(on));
+        b.title = (on ? '隱藏 ' : '顯示 ') + name;
+        icon.innerHTML = eye(on);
+      }
+      b.disabled = busy;
+    }
+    count.textContent = n + '/' + ids.length;
+    trigger.disabled = !ids.length;
+    show.disabled = busy || n === ids.length;
+    hide.disabled = busy || !n;
+  };
+}
+  // END PostOfficeCam/visibility.mjs
   let trackFlags={};
   const blocked=id=>!!(trackFlags[id]?.locked||trackFlags[id]?.off);
   const cameraBlocked=()=>blocked('camera');
@@ -3155,6 +3348,7 @@ async function main() {
       button.disabled=!!(playing||countdown||reelBusy);
       button.onclick=()=>{
         if(playing||countdown||reelBusy||editPointers.size)return;
+        if(!lock&&catalog[id]?.actor)return changeVisibility([id],on);
         checkpoint();
         const updated={...state,[key]:!on};
         trackFlags={...trackFlags,[id]:updated};
@@ -3165,7 +3359,6 @@ async function main() {
           arm(null);
         }
         if(id==='camera'){camDrag=null;swivel=null;stopChase()}
-        if(!lock&&catalog[id]?.actor){releaseFrame();actorVisibility(trackFlags)}
         keys.clear();releaseStick();refreshRail();dirty=true;
         saveProject();checkpoint();
       };
@@ -5637,7 +5830,7 @@ async function main() {
   }
   function actorVisibility(flags){
     for(const p of cast)if(p.rig)p.rig.visual.visible=!flags?.[p.id]?.off;
-    if(holder?.id&&flags?.[holder.id]?.off)waterRoot.visible=false;
+    if(holder?.id&&holder!==visitor&&!exchange)waterRoot.visible=!flags?.[holder.id]?.off;
     if(!holder&&!exchange&&!placed&&waterRoot.visible){
       waterRoot.visible=false;
       for(const {obj} of waterParts)obj.visible=true;
@@ -5666,6 +5859,25 @@ async function main() {
     dirty=true;saveProject();checkpoint();
   }
   $('lockActors').onclick=toggleActorLock;
+  const visibilityBusy=()=>!!(playing||countdown||movement||rec||reelBusy||quickPlan);
+  function changeVisibility(ids,visible){
+    if(visibilityBusy()||editPointers.size)return notifyShot('請先停止播放、錄製或執位');
+    const next=setActorVisibility(trackFlags,cast,ids,visible);
+    if(next===trackFlags)return;
+    checkpoint();
+    trackFlags=next;
+    if(!visible&&(ids.includes(staged?.p.id)||ids.includes(selectedEvent?.actor))){
+      if(staged)parkedStage=stageSnapshot();
+      arm(null);
+    }
+    actorVisibility(trackFlags);
+    keys.clear();releaseStick();refreshRail();dirty=true;
+    saveProject();checkpoint();
+  }
+  const syncPeople=mountActorVisibility({
+    trigger:$('peopleButton'),panel:$('peoplePanel'),actors:cast,change:changeVisibility
+  });
+
   const rolePick=$('rolePick'),tracks=$('eventTracks'),roleTools=$('roleTools');
   const copyEvents=list=>(list||[]).map(e=>({...e,curve:e.curve?.map(k=>({...k})),path:e.path.map(p=>({...p}))}));
   const layerOf=e=>e.actor;
@@ -6412,6 +6624,7 @@ async function main() {
     refreshRail();dirty=true;saveProject();checkpoint();
   }
   function paintEvents(){
+    syncPeople(trackFlags,visibilityBusy());
     drawLights();
     const scroll=tracks.scrollTop;paintRate();syncClipboard();
     $('roleName').disabled=playing||!!countdown||reelBusy;
@@ -6438,7 +6651,7 @@ async function main() {
       if(!layers.has(id))layers.set(id,{p:catalog[e.actor],list:[]});
       layers.get(id).list.push(e);
     }
-    for(const p of cast)if(!layers.has(p.id)&&(blocked(p.id)||parkedStage?.id===p.id||staticRoles[p.id]))layers.set(p.id,{p,list:[]});
+    for(const p of cast)if(!layers.has(p.id)&&(trackFlags[p.id]?.locked||parkedStage?.id===p.id||staticRoles[p.id]))layers.set(p.id,{p,list:[]});
     const active=movement||staged;
     const target=active?.layer??(selectedEvent&&layerOf(selectedEvent));
     if(active&&!layers.has(target))layers.set(target,{p:active.p,list:[]});
@@ -6642,7 +6855,7 @@ async function main() {
   }
   function releaseFrame(){if(recalledFrame){recalledFrame=null;dirty=true}}
   for(const type of ['pointerdown','keydown','wheel','input'])window.addEventListener(type,e=>{
-    if(!studioOn||!recalledFrame||home.open||e.target?.closest?.('#newProject,#saveProject,#loadProject'))return;
+    if(!studioOn||!recalledFrame||home.open||e.target?.closest?.('#newProject,#saveProject,#loadProject,#peopleButton,#peoplePanel,[data-switch=off]'))return;
     if(e.type==='keydown'&&(e.metaKey||e.ctrlKey||['Meta','Control','Shift','Alt'].includes(e.key)))return;
     releaseFrame();
   },true);
