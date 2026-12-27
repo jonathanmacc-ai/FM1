@@ -396,7 +396,7 @@ const definitions = {
   fold:['門口摺枱',-1.434,.1,.828,.473],
   ladder:['木梯',-1.879,1.652,.338,.364],
   scale:['磅',-1.499,0.556,.307,.222,3.54,true],
-  cash:['黃色錢兜',-1.828,0.831,.169,.16,0,true],
+  cash:['黃色錢兜',-1.686,0.914,.169,.16,0,true],
   west:['左牆',-2.05,2.23,.02,4.46],
   east:['右牆',2.05,3.245,.02,6.49],
   north:['舖尾牆',.895,6.49,2.31,.02],
@@ -1272,6 +1272,12 @@ function layoutTransforms(geometry){
   const resize=[];
   for(const obj of geometry.children){
     if(obj.userData.layout){
+      // Anchor all tray parts, including coins, to the new layout origin.
+      // Saved placements then use the same absolute coordinates as before.
+      if(obj.userData.layout==='cash'){
+        obj.position.x+=catalog.cash.x0-(-1.828);
+        obj.position.z-=catalog.cash.y0-.831;
+      }
       if(obj.userData.layout==='boardWall'&&!/^(Staff partition|Isolator|Power board|Distribution|Switchboard|Basket|Hanging basket|Riser|Service rail|Breaker|Short pipe|Lower pipe|Black lead|Black plug|Grey lead|Conduit sleeve|Plug ·|Socket|Fixing|Looped string)/.test(obj.name))obj.position.x+=.118;
       continue;
     }
@@ -3113,7 +3119,7 @@ async function main() {
     if (overview) orbit();
     if(quickPlan){renderer.setPixelRatio(Math.min(devicePixelRatio,1.65));renderer.setSize(host.clientWidth,host.clientHeight,false)}else if(filmSize||mobile&&studioOn&&studio.classList.contains('large')){
       renderer.setPixelRatio(1);
-      renderer.setSize(1280,720,false);
+      const surface=filmSize?screen:film;renderer.setSize(surface.width,surface.height,false);
     }else if(studioOn){
       renderer.setPixelRatio(cpu ? .78 : Math.max(1,Math.min(mobile?1.6:2.4,Math.max(1280/host.clientWidth,720/host.clientHeight))));
       renderer.setSize(host.clientWidth,host.clientHeight,false);
@@ -3829,6 +3835,190 @@ async function main() {
     dirty=true;
   }
 
+  // POC LENS BEGIN
+// PostOfficeCam. Store the ratio name, never a device-dependent resolution.
+const frameFormats = Object.freeze(['16:9','9:16','4:3','3:4','1:1','4:5','3:2','2:3','21:9','2.39:1']);
+function safeAspect(value) {
+  return frameFormats.includes(value) ? value : frameFormats[0];
+}
+function frameSize(value, maxWidth, maxHeight=maxWidth, even=true) {
+  if (![maxWidth,maxHeight].every(n=>Number.isFinite(n)&&n>=2)) throw new RangeError('Invalid frame bounds');
+  let [a,b] = safeAspect(value).split(':').map(Number);
+  if (a===2.39) {a=239;b=100}
+  if (a===21) {a=7;b=3}
+  const ratio=a/b, k=Math.min(maxWidth/a,maxHeight/b);
+  // Use exact even multiples for common formats. Approximate scope to the
+  // nearest two pixels when the exact multiple would waste resolution.
+  const scale=2*Math.floor(k/2);
+  if (even && scale>0 && scale>=.94*k) return {width:a*scale,height:b*scale,ratio};
+  const fit=(size,bound)=>even ? 2*Math.max(1,Math.min(Math.floor(bound/2),Math.round(size/2))) : size;
+  return {width:fit(k*a,maxWidth),height:fit(k*b,maxHeight),ratio};
+}
+// Return a silent synchroniser for undo, shot preview, load and busy states.
+function mountAspectRatio({select, change, value}) {
+  const doc=select.ownerDocument;
+  select.setAttribute('aria-label','畫幅比例');
+  select.replaceChildren(...frameFormats.map(id=>{
+    const option=doc.createElement('option');
+    option.value=id; option.textContent=id;
+    return option;
+  }));
+  const sync=(ratio,busy=false)=>{
+    select.value=safeAspect(ratio);
+    select.disabled=!!busy;
+  };
+  sync(value);
+  select.onchange=()=>{if(!select.disabled) change(safeAspect(select.value))};
+  return sync;
+}
+
+// PostOfficeCam. Y up, metres, seconds. Pan zero points toward -Z.
+// Take a detached snapshot of the live player view, never a shot or draft.
+function cameraOrigin(actor, view, {pan=0, tilt=-.12, height=1.4, range=4, radius=12}={}) {
+  const {x,y,z}=actor;
+  if (![x,y,z].every(Number.isFinite)) throw RangeError('Invalid player position');
+  const usable=view && ['x','y','z','pan','tilt','mm'].every(k=>Number.isFinite(view[k])) &&
+    view.mm>0 && Math.hypot(x-view.x,y-view.y,z-view.z)<=radius;
+  const lens=usable ? {...view} : {
+    x:x-range*Math.sin(pan)*Math.cos(tilt), y:y+height-range*Math.sin(tilt),
+    z:z+range*Math.cos(pan)*Math.cos(tilt), pan, tilt, bank:0, mm:24, focus:range, f:2.8
+  };
+  return {actor:{...actor},camera:lens};
+}
+
+// Inputs are normalised right, forward and lift. Stop on release, even when
+// a touch is cancelled. Keep the acceleration clock outside saved poses.
+function aerialStep(pose, input, seconds, {speed=8, boost=2.5, bounds={}, floorAt}={}) {
+  const {right=0,forward=0,lift=0,fast=false,held=0}=input;
+  if (![right,forward,lift,seconds,held].every(Number.isFinite)) throw RangeError('Invalid flight input');
+  const mag=Math.hypot(right,forward,lift);
+  if (mag<.065 || seconds<=0) return {pose,held:0};
+  const dt=Math.min(seconds,.1), age=Math.max(0,held);
+  const ramp=t=>t-.22*(1-Math.exp(-t/.22));
+  const step=(ramp(age+dt)-ramp(age))*speed*(fast?boost:1)/Math.max(1,mag);
+  const c=Math.cos(pose.pan),s=Math.sin(pose.pan);
+  function limit(k,value) {
+    const [lo,hi]=bounds[k]||[-Infinity,Infinity];
+    return Math.max(lo,Math.min(hi,value));
+  }
+  const x=limit('x',pose.x+step*(right*c+forward*s));
+  const z=limit('z',pose.z+step*(right*s-forward*c));
+  const y=limit('y',Math.max(pose.y+lift*step,floorAt?.(x,z)??-Infinity));
+  return {pose:{...pose,x,y,z},held:age+dt};
+}
+
+// Session optics are deliberately independent from transforms and saved reels.
+function cameraPreferences(lens,aspect,shutter=60,dof=false){
+ const value=(x,fallback)=>Number.isFinite(x)&&x>0?x:fallback;
+ return {mm:value(lens.mm,24),f:value(lens.f??lens.aperture,2.8),focus:value(lens.focus,0),aspect,shutter:value(shutter,60),dof:!!dof}
+}
+function eventCast(actors,chosen){
+ return actors.length===1?actors[0]:actors.find(p=>String(p.id)===chosen)
+}
+function mountEventTracks({stage,actors,select,record,clips,changeShutter,events,assign,jump}){
+ const el=id=>document.getElementById(id),trigger=el('pActor');
+ const strip=document.createElement('div');
+ strip.id='pEventTracks';strip.hidden=true;strip.className='pocBar';
+ strip.innerHTML='<select id="pCast" aria-label="選擇角色"></select><button id="pPerson">人物軌</button><button id="pMachine">鏡頭軌</button><button id="pTake">● 錄製</button><button id="pClipsBtn">片段</button><button id="pHideTracks" aria-label="收起軌道選擇">×</button>';
+ const lanes=document.createElement('div');lanes.id='pEventRows';lanes.hidden=true;
+ stage.append(strip,lanes);
+ const names=document.querySelectorAll('#pTracks .pNames span');
+ for(const index of [0,2]){
+  const label=names[index];label.role='button';label.tabIndex=0;
+  label.onclick=()=>{
+   if(state.busy||state.recording)return;
+   if(!index){select(null);show(false);return}
+   show();if(!human.disabled)human.click()
+  };
+  label.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();label.click()}}
+ }
+ let rowKey='';
+ function renderRows(people,frozen){
+  const rows=events(),key=JSON.stringify([people.map(p=>p.id),rows,frozen]);
+  if(rowKey===key)return;
+  rowKey=key;lanes.replaceChildren();lanes.hidden=!rows.length||frozen;
+  if(lanes.hidden)return;
+  rows.forEach(({id,actor,start,end,total},i)=>{
+   const line=document.createElement('div'),btn=document.createElement('button');
+   btn.textContent='事件 '+(i+1)+'　'+start.toFixed(1)+' – '+end.toFixed(1)+' s';
+   btn.style.setProperty('--from',100*start/total+'%');btn.style.setProperty('--to',100*end/total+'%');
+   btn.onclick=()=>{selected=actor;jump(id);select(people.find(p=>p.id===actor))};line.append(btn);
+   if(people.length>1&&assign){
+    const role=document.createElement('select');role.setAttribute('aria-label','事件 '+(i+1)+' 角色');
+    for(const p of people)role.add(new Option(p.name,p.id));role.value=actor;
+    role.onchange=()=>{const who=role.value;role.value=actor;assign(id,who);sync()};line.append(role)
+   }
+   lanes.append(line)
+  })
+ }
+ const choose=el('pCast'),human=el('pPerson'),machine=el('pMachine'),take=el('pTake'),edit=el('pClipsBtn'),close=el('pHideTracks');
+ const shutter=document.createElement('select');shutter.id='pShutter';shutter.setAttribute('aria-label','快門');
+ for(const n of [24,30,48,50,60,100,120,125,250,500,1000])shutter.add(new Option('快門 1/'+n,n));
+ shutter.value='60';shutter.onchange=()=>changeShutter(+shutter.value);el('pLock').after(shutter);
+ let state={},selected='',list='';
+ function sync(next=state){
+  state=next;
+  const {active,busy,recording,locked,shutterSpeed}=state;
+  if(shutterSpeed&&+shutter.value!==shutterSpeed)shutter.value=String(shutterSpeed);
+  shutter.disabled=!!busy||!!recording;
+  names[0].setAttribute('aria-pressed',String(active==null));names[2].setAttribute('aria-pressed',String(active!=null));
+  if(strip.hidden)return;
+  const people=actors(),sig=JSON.stringify(people.map(p=>[p.id,p.name]));
+  renderRows(people,!!(busy||recording||locked));
+  if(list!==sig){
+   list=sig;choose.replaceChildren(new Option('揀角色',''));
+   for(const p of people)choose.add(new Option(p.name,p.id));
+   choose.hidden=people.length<2
+  }
+  if(active!=null)selected=String(active);
+  const who=eventCast(people,selected);
+  if(choose.value!==String(who?.id??''))choose.value=String(who?.id??'');
+  const stop=!!recording;
+  for(const b of [choose,edit,close,machine,human])b.disabled=!!busy||stop;
+  human.disabled||=!who||!!locked;
+  machine.disabled||=!who&&active==null;
+  human.setAttribute('aria-pressed',String(active!=null));machine.setAttribute('aria-pressed',String(active==null));
+  take.hidden=active==null&&!stop;take.disabled=!stop&&(!!busy||!!locked);
+  const label=recording||'● 錄製';if(take.textContent!==label)take.textContent=label
+ }
+ function show(visible=true){strip.hidden=!visible;if(!visible){lanes.hidden=true;rowKey=''}trigger.setAttribute('aria-expanded',String(visible));sync()}
+ trigger.onclick=()=>{
+  if(state.recording)return record();
+  if(state.busy)return;
+  if(state.active!=null)select(null);
+  selected='';show()
+ };
+ choose.onchange=()=>{selected=choose.value;if(state.active!=null)select(null);sync()};
+ human.onclick=()=>{const p=eventCast(actors(),choose.value);if(p&&state.active!==p.id)select(p)};
+ machine.onclick=()=>select(null);take.onclick=record;
+ edit.onclick=()=>{show(false);clips()};close.onclick=()=>{if(state.active!=null)select(null);show(false)};
+ for(const type of ['pointerdown','touchstart','wheel'])for(const panel of [strip,lanes])panel.addEventListener(type,e=>e.stopPropagation());
+ return {sync,show}
+}
+
+// Resolve independently per actor. Sample the returned clip at clamped time.
+function heldEvent(list,time,actor){
+ let first,previous,earliest=Infinity,last=-Infinity;
+ for(const clip of list){
+  if(actor!=null&&clip.actor!==actor)continue;
+  const start=clip.start??clip.at;
+  if(start<earliest){earliest=start;first=clip}
+  if(start<=time+1e-7&&start>last){last=start;previous=clip}
+ }
+ return previous??first
+}
+// One timeline may use seconds, another integer frames. Move a whole selection
+// by one delta, comparing both edges to stationary marks in screen pixels.
+function snapTime(raw,targets,unit,offsets=[0],fallback=raw){
+ let best=8*unit,value=fallback;
+ for(const offset of offsets)for(const target of targets){
+  if(!Number.isFinite(target))continue;
+  const distance=Math.abs(raw+offset-target);
+  if(distance<=best){best=distance;value=target-offset}
+ }
+ return value
+}
+  // POC LENS END
   const studio=$('studio'), film=$('film'), rig=$('rig'), camMessage=$('camTip'), alt=$('alt'), saveClip=$('saveClip');
   const cineCam=new T.PerspectiveCamera(46,16/9,.012,40);
   const pinLayer=new T.Group();scene.add(pinLayer);
@@ -4112,7 +4302,7 @@ async function main() {
   film.onpointerup=e=>{
     const tap=swivel&&swivel.id===e.pointerId&&!swivel.moved;swivel=null;
     if(!tap||!actorTake()||playing&&!movement||quickPlan||chase)return;
-    const rect=film.getBoundingClientRect(),w=Math.min(rect.width,rect.height*16/9),h=w*9/16;
+    const rect=film.getBoundingClientRect(),w=Math.min(rect.width,rect.height*film.width/film.height),h=w*film.height/film.width;
     const x=(e.clientX-rect.left-rect.width/2)*2/w,y=(rect.top+rect.height/2-e.clientY)*2/h;
     if(Math.abs(x)>1||Math.abs(y)>1)return;
     const cam=third;cam.updateMatrixWorld();
@@ -4426,6 +4616,12 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   function resetFrames(){
     frames=[];focusKeys=[];focusSelection.clear();
     draftCamera={at:0,u:0,keyEase:'flow',eye:initialPins[0].clone(),aim:initialPins[2].clone(),wait:0,bank:0,mm:24,manual:false};
+    if(walkReturn?.entry){
+      const l=walkReturn.entry.camera;
+      draftCamera.eye.copy(l);draftCamera.mm=sessionOptics?.mm??l.mm;
+      if(sessionOptics)Object.assign(draftCamera,{aperture:sessionOptics.f,focus:sessionOptics.focus});
+      aimAngles(draftCamera,l.pan*180/Math.PI,l.tilt*180/Math.PI);
+    }
     activeKey=0;seek=null;
     syncFrame();
   }
@@ -4571,8 +4767,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       }else{
         const rect=line.getBoundingClientRect();
         const fraction=T.MathUtils.clamp((e.clientX-rect.left)/rect.width,0,1);
-        const near=frames.find(f=>Math.abs(f.at/timeline()-fraction)*rect.width<4);
-        groupReset();seekTo(near?near.at/timeline():fraction);
+        groupReset();magneticSeek(fraction,rect.width);
       }
     };
     line.onlostpointercapture=line.onpointercancel=e=>{
@@ -4656,7 +4851,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     const {frame,others,total}=drag;
     const gap=1/30;
     const raw=seconds<.5*gap?0:seconds>total-.5*gap?total:Math.round(seconds*30)/30;
-    const wanted=Math.abs(seconds-drag.head*total)<gap*.5?drag.head*total:raw;
+    const wanted=magnet(seconds,drag.scale,drag.group,drag.group.map(f=>drag.times.get(f)-drag.start),drag.head*total,raw);
     if(drag.group.length>1){
       // All members share one delta. Occupied time includes each key's hold.
       const t=f=>drag.times.get(f);
@@ -5079,6 +5274,19 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     rail.style.setProperty('--head',(100*t)+'%');
     scrub.style.setProperty('--progress',(100*t)+'%');
   }
+  function magnet(raw,unit,omit=[],offsets=[0],head=null,fallback=raw){
+    const targets=[0,inTime,outTime,timeline(),head];
+    for(const o of [...frames,...focusKeys,...lightClips,...events]){
+      if(omit.includes(o))continue;
+      const t=o.at??o.start;
+      targets.push(t,o.end??(t+(o.wait||0)));
+    }
+    return snapTime(raw,targets,unit,offsets,fallback);
+  }
+  function magneticSeek(fraction,width){
+    const total=timeline();
+    seekTo(magnet(fraction*total,total/Math.max(1,width))/total);
+  }
   function seekTo(value){
     if(rec||live)return;
     releaseFrame();
@@ -5091,7 +5299,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     $('rehearse').textContent=seek>0&&seek<1?'▶ 繼續':'▶ 預覽';
     dirty=true;
   }
-  scrub.oninput=()=>seekTo(+scrub.value/10000);
+  scrub.oninput=()=>magneticSeek(+scrub.value/10000,scrub.getBoundingClientRect().width);
   scrub.onpointerdown=()=>{if(playing&&!rec&&!live)seekTo(playFraction())};
   $('goFirst').onclick=()=>seekTo(0);
   for(const [id,k] of [['prevFrame',-1],['nextFrame',1]]){
@@ -5261,7 +5469,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       cam.quaternion.angleTo(prev.rot)<.32&&Math.abs(prev.fov-cam.fov)<4;
     u.invView.value.copy(view).invert();u.eye.value.copy(cam.position);
     u.lastView.value.copy(continuous?prev.view:view);
-    u.shutter.value=continuous?Math.min(.6,12/Math.max(1,elapsed)):0;
+    u.shutter.value=continuous?Math.min(1,12/Math.max(1,elapsed)*(studioOn?60/(cam.userData.shutter||shutterSpeed):1)):0;
     u.lightLevel.value=active?1:.24;
     u.pixel.value.set(1/w,1/h);
     if(u.shutter.value>0&&(prev.pos.distanceToSquared(cam.position)>.000001||cam.quaternion.angleTo(prev.rot)>.0001)){
@@ -5465,13 +5673,13 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     if(e.button!==0||playing||countdown||reelBusy||cameraBlocked()||e.target===$('focusSwitch'))return;
     e.preventDefault();
     const point=e.target.focusPoint,bounds=focusLane.getBoundingClientRect(),total=timeline();
-    if(!point){focusSelection.clear();seekTo((e.clientX-bounds.left)/bounds.width);return}
+    if(!point){focusSelection.clear();magneticSeek((e.clientX-bounds.left)/bounds.width,bounds.width);return}
     if(!e.metaKey&&!e.ctrlKey){groupReset();noCameraSelection=true}
     if(e.metaKey||e.ctrlKey){
       if(focusSelection.has(point)){focusSelection.delete(point);focusControls(positionTime(),total);return}
     }else if(!focusSelection.has(point))focusSelection.clear();
     focusSelection.add(point);
-    pulling={id:e.pointerId,x:e.clientX,scale:total/bounds.width,point,times:focusKeys.map(k=>k.at),total};
+    pulling={id:e.pointerId,head:positionTime(),x:e.clientX,scale:total/bounds.width,point,times:focusKeys.map(k=>k.at),total};
     focusLane.setPointerCapture(e.pointerId);
     seekTo(point.at/total);
   };
@@ -5484,7 +5692,8 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       if(!focusSelection.has(focusKeys[i-1]))lo=Math.max(lo,(i?times[i-1]+1/30:0)-times[i]);
       if(!focusSelection.has(focusKeys[i+1]))hi=Math.min(hi,(i+1<times.length?times[i+1]-1/30:total)-times[i]);
     });
-    const delta=T.MathUtils.clamp(Math.round((e.clientX-x)*scale*30)/30,Math.min(lo,0),Math.max(hi,0));
+    const raw=(e.clientX-x)*scale,group=[...focusSelection];
+    const delta=T.MathUtils.clamp(magnet(raw,scale,group,group.map(k=>times[focusKeys.indexOf(k)]),pulling.head,Math.round(raw*30)/30),Math.min(lo,0),Math.max(hi,0));
     focusKeys.forEach((k,i)=>{if(focusSelection.has(k))k.at=times[i]+delta});
     seekTo(point.at/total);
   };
@@ -5583,19 +5792,19 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     const focal=cineCam.userData.focus;
     $('focusCam').textContent=focal?'F · '+focal.toFixed(2)+' m':'F · 對焦';
     $('focusCam').setAttribute('aria-pressed',String(!!focal));
-    updatePhone();pinLayer.visible=false;
+    updatePhone();updateCameraUI();pinLayer.visible=false;
     $('lensRead').textContent=(10.125/Math.tan(T.MathUtils.degToRad(cineCam.fov/2))).toFixed(1)+' mm  ·  f/'+(cineCam.userData.aperture||2.8).toFixed(1);
     const ratio=renderer.getPixelRatio(),w=gl.width,h=gl.height;
-    const a=Math.min(w,h*16/9),b=a*9/16;
+    const a=Math.min(w,h*cineCam.aspect),b=a/cineCam.aspect;
     renderer.setViewport(0,0,a/ratio,b/ratio);
     if(performer){
-      const {view,p,value}=performer;
+      const {view,p,value}=performer;view.aspect=cineCam.aspect;view.updateProjectionMatrix();
       view.position.set(value.x,1.44+streetLevel(-value.y),-value.y);
       $('lensRead').textContent=(movement||countdown?'第三身 · ':'試位 · ')+p.name;
       renderCamera(followActor(p,view));
     }else renderCamera(cineCam);
     if(!still){
-      previewCtx.drawImage(gl,0,h-b,a,b,0,0,1280,720);
+      previewCtx.drawImage(gl,0,h-b,a,b,0,0,film.width,film.height);
       rec?.pushFrame();
     }
     renderer.setViewport(0,0,w/ratio,h/ratio);
@@ -6487,8 +6696,158 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   $('quickLamp').onclick=$('mainLamp').onclick;
   $('resetLight').onclick=()=>changeLamp(lightDefault);
   for(const b of phone.querySelectorAll('[data-swatch]'))b.onclick=()=>changeLamp({mode:'solid',color:b.dataset.swatch});
-  let walkReturn=null;
+  let sessionOptics=null,shutterSpeed=60;
+  function keepLens(){
+    if(!studioOn||!currentCamera())return;
+    sessionOptics=cameraPreferences(sample(positionTime()/timeline()),filmAspect,shutterSpeed)
+  }
+  let walkReturn=null,aerialOn=false,flightAge=0,filmAspect='16:9';
+  const syncFormat=mountAspectRatio({select:$('pRatio'),value:filmAspect,change:value=>{
+    if(!studioOn||visibilityBusy())return;
+    checkpoint();setFrameFormat(value);checkpoint();saveProject();
+  }});
+  // Keep every encoded frame within the 720p H.264 macroblock budget.
+  function videoSize(name){
+    const {ratio}=frameSize(name,1280);
+    let cap=Math.min(1280,Math.floor(Math.sqrt(1280*720*Math.max(ratio,1/ratio))));
+    for(;;cap-=2){
+      const dim=frameSize(name,cap);
+      if(Math.ceil(dim.width/16)*Math.ceil(dim.height/16)<=3600)return dim;
+    }
+  }
+  function setFrameFormat(name){
+    filmAspect=safeAspect(name);syncFormat(filmAspect);
+    const {width,height}=videoSize(filmAspect);
+    if(film.width!==width||film.height!==height){film.width=width;film.height=height}
+    cineCam.aspect=width/height;cineCam.updateProjectionMatrix();
+    $('monitor').style.setProperty('--film-ratio',String(cineCam.aspect));
+    if(studioOn)resize();
+    dirty=true;
+  }
+  function prepareOutput(shot){
+    const {width,height}=videoSize(shot.aspect);
+    shotCam.userData.shutter=shot.shutter||60;
+    shotCam.aspect=width/height;
+    if(screen.width===width&&screen.height===height)return;
+    screen.width=width;screen.height=height;
+    if(filmSize)resize();
+  }
+  function setFlight(on){
+    aerialOn=on;flightAge=0;keys.clear();releaseStick();
+    $('pLook').textContent=player?'望主角':'望前方';
+    $('pDrone').setAttribute('aria-pressed',String(on));$('pAir').hidden=!on;dirty=true;
+  }
+  function launch(){
+    if(!walkReturn?.entry||visibilityBusy())return;
+    keepLens();eventControls.show(false);
+    // A flight is a new draft, so a parked track can never be overwritten by 'Home'.
+    checkpoint();saveProject();dock(false);positionActors([],0);
+    restoreScene(walkReturn.state);
+    scratch=nextReel();initialStamp='';enterReel(scratch);setFlight(true);
+  }
+  function pointLens(down){
+    if(visibilityBusy()||!walkReturn?.entry)return;
+    checkpoint();
+    const f=editPose();if(!f)return;
+    const a=walkReturn.entry.actor;
+    if(down)aimAngles(f,angles(f)[0],-89.9);
+    else{
+      f.aim.set(a.x,a.y+1.18,a.z);
+      if(!player)f.aim.addScaledVector(walkReturn.dir,2.5);
+      f.manual=false
+    }
+    f.bank=0;pinSelect(0);dirty=true;checkpoint();
+  }
+  const links={pPng:'snapCam',pExit:'closeLarge',pPlay:'rehearse',pScene:'openReel',pSave:'saveProject',pKey:'keyToggle',pUndo:'camUndo',pRedo:'camRedo'};
+  for(const [id,source] of Object.entries(links))$(id).onclick=()=>$(source).click();
+  $('pStart').onclick=()=>{if(!visibilityBusy())seekTo(0)};
+  $('pFull').onclick=()=>{
+    if(!studio.classList.contains('large'))$('bigCam').click();
+    else{advancedUI(false);studio.classList.toggle('big')}
+    placeControls();resize();
+  };
+  const planBtn=document.createElement('button');planBtn.textContent='平面圖';
+  planBtn.onclick=()=>$('bigCam').click();$('playRow').append(planBtn);
+  $('pDrone').onclick=()=>{if(!visibilityBusy())aerialOn?setFlight(false):launch()};
+  $('pHome').onclick=launch;$('pLook').onclick=()=>pointLens(false);$('pDownView').onclick=()=>pointLens(true);
+  // Keep host-specific timeline operations in the expanded editor.
+  function advancedUI(on){
+    studio.classList.remove('big');studio.classList.toggle('detailed',on);
+    $('pAdvanced').setAttribute('aria-expanded',String(on));
+    $('pAdvanced').textContent=on?'返回取景':'進階';
+    if(!on)focusGuide.open=false;
+    dirty=true;
+  }
+  $('pAdvanced').onclick=()=>advancedUI(!studio.classList.contains('detailed'));
+  $('pEye').onclick=()=>{advancedUI(true);if($('peoplePanel').hidden)$('peopleButton').click()};
+  const eventControls=mountEventTracks({stage:monitor,actors:()=>cast,
+    events:()=>events.map(e=>({id:e.id,actor:e.actor,start:e.start,end:e.end,total:timeline()})),
+    jump:id=>{const e=events.find(c=>c.id===id);if(e){arm(null);seekTo(e.start/timeline())}},
+    assign:(id,who)=>{
+      const e=events.find(c=>c.id===id);if(!e||visibilityBusy())return;
+      arm(null);selectedEvent=e;changeClipActor({target:{value:who,blur(){}}});paintEvents();updateCameraUI()
+    },
+    select:p=>{
+      if(visibilityBusy())return;
+      if(p&&(actorLock||blocked(p.id)||p.seat))return notifyShot('請先顯示角色、解鎖同企起身');
+      if(p&&!p.rig)fetchActor(p);
+      releaseFrame();arm(p);updateCameraUI()
+    },
+    record:()=>requestRecord(),clips:()=>{advancedUI(true);paintEvents()},
+    changeShutter:n=>{checkpoint();shutterSpeed=n;dirty=true;checkpoint();saveProject()}
+  });
+  $('pMovie').onclick=()=>{if(!countdown&&!rec&&!movement){arm(null);selectedEvent=null}requestRecord()};
+  $('pLock').onclick=()=>{$('lockActors').click();dirty=true};
+  $('pFX').onclick=()=>{advancedUI(true);$('newFx').click()};
+  $('pSec').max=3600;$('pSec').step=.01;
+  $('pSec').onchange=e=>{checkpoint();resizeTimeline(+e.target.value,true);dirty=true;checkpoint()};
+  for(const [id,source] of Object.entries({pIn:'setIn',pOut:'setOut',pClear:'allTime'}))$(id).onclick=()=>{$(source).click();dirty=true};
+  const compact=$('pGrid');
+  compact.onpointerdown=e=>{compact.setPointerCapture(e.pointerId);compact.onpointermove(e)};
+  compact.onpointermove=e=>{
+    if(!compact.hasPointerCapture(e.pointerId)||rec||countdown||movement||reelBusy)return;
+    const b=compact.getBoundingClientRect();magneticSeek((e.clientX-b.left)/Math.max(b.width,1),b.width);
+  };
+  let markStamp='';
+  function drawSummary(total){
+    const lanes=[frames,focusKeys,events,lightClips].map(list=>list.map(k=>[k.at??k.start,k.end]));
+    const stamp=JSON.stringify([total,lanes,events.map(e=>[e.id,e.actor])]);if(markStamp===stamp)return;
+    markStamp=stamp;$('pMarks').replaceChildren();compact.style.setProperty('--sep',100*Math.max(1,Math.ceil(total/12))/total+'%');
+    lanes.forEach((lane,i)=>lane.forEach(([start,end],j)=>{
+      const el=document.createElement('i');
+      el.style.setProperty('--tone',['#ffcc73','#b2cdf9','#46b8a6','#fa997e'][i]);
+      el.style.left=100*start/total+'%';el.style.top=12.5+i*25+'%';
+      if(i>1){el.className='event';el.style.width=100*(end-start)/total+'%'}
+      if(i===2)bindEventDrag(el,compact,events[j],total);
+      $('pMarks').append(el);
+    }));
+  }
+  function updateCameraUI(){
+    const busy=visibilityBusy();
+    syncFormat(filmAspect,busy);
+    eventControls.sync({active:movement?.p.id??armed?.id,busy,locked:actorLock,shutterSpeed,
+      recording:movement?'停止':countdown&&armed?'取消':null});
+    for(const [id,source] of Object.entries(links))$(id).disabled=$(source).disabled;
+    for(const id of ['pStart','pDrone','pHome','pLook','pDownView'])$(id).disabled=busy;
+    $('pPlay').textContent=playing?'Ⅱ':'▶';
+    $('pKey').textContent=$('keyToggle').textContent.includes('刪幀')?'◆ 刪幀':'◇ 加幀';
+    const at=Math.max(0,positionTime());
+    const total=timeline(),frame=Math.floor(at*30+1e-6);
+    $('pLine').style.left=100*at/total+'%';$('pRange').style.left=100*inTime/total+'%';$('pRange').style.right=100*(1-(outTime??total)/total)+'%';
+    if(!playing)drawSummary(total);
+    if(document.activeElement!==$('pSec'))$('pSec').value=+total.toFixed(2);
+    $('pEye').querySelector('span').textContent=$('peopleButton').querySelector('span').textContent;
+    $('pLock').setAttribute('aria-pressed',String(actorLock));$('pLock').textContent=actorLock?'解鎖':'鎖人';
+    $('pActor').disabled=busy||actorLock;
+    for(const id of ['pSec','pEye','pLock','pFX','pIn','pOut','pClear'])$(id).disabled=busy;
+    $('pMovie').textContent=countdown?'取消':rec||movement?'停止':'匯出影片';
+    $('pMovie').disabled=!!(playing&&!movement&&!rec);
+    $('pStatus').textContent=$('liveBadge').textContent;
+    $('pTC').textContent=[Math.floor(frame/30),frame%30].map(v=>(''+v).padStart(2,'0')).join(':');
+    if(aerialOn)$('pHeight').textContent='相對高度 '+(cineCam.position.y-walkReturn.entry.actor.y).toFixed(1)+' m';
+  }
   function toggleCam(on,entering=false){
+    if(!on){keepLens();eventControls.show(false)}
     closeLights();stopChase();if(!on)applyLamps(lighting);
     if(quickPlan)quickMode(false);
     if(on&&camera.userData.focus&&!studioOn)changeFocus();
@@ -6497,6 +6856,8 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       cancelCount();
       if(playing){const cut=playFraction();stopShot();seekTo(cut)}
       checkpoint();saveProject();dock(false);positionActors([],0);
+      setFlight(false);advancedUI(false);studio.classList.remove('big');
+      if(walkReturn?.state)restoreScene(walkReturn.state);
     }
     if(on&&!studioOn){
       worldBefore=null;worldPast.length=worldFuture.length=0;
@@ -6504,6 +6865,13 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       const lens=walkCamera();
       const at=camera.position.clone();
       walkReturn=at.lengthSq()>1e-8?{at,forward:camera.getWorldDirection(new T.Vector3()),eye:lens.position.clone(),dir:lens.getWorldDirection(new T.Vector3()),fov:standardFov,label:overview?'步行':caption.textContent}:null;
+      if(walkReturn){
+        const {dir,eye}=walkReturn,z=player?-player.y:at.z;
+        const actor={x:player?.x??at.x,y:streetLevel(z),z};
+        const view={x:eye.x,y:eye.y,z:eye.z,pan:Math.atan2(dir.x,-dir.z),tilt:Math.asin(T.MathUtils.clamp(dir.y,-1,1)),mm:10.125/Math.tan(lens.fov*Math.PI/360)};
+        walkReturn.entry=cameraOrigin(actor,overview?null:view,{range:1.8,pan:view.pan});
+        walkReturn.state=sceneState();
+      }
     }
     releaseStick();pointers.clear();
     camDrag=null;swivel=null;keys.clear();
@@ -6516,13 +6884,6 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     if(on){
       if(!draftCamera&&!frames.length){
         resetFrames();
-        if(walkReturn&&!overview){
-          const first=draftCamera;
-          first.eye.copy(walkReturn.eye);
-          first.aim.copy(first.eye).addScaledVector(walkReturn.dir,3);
-          first.mm=T.MathUtils.clamp(10.125/Math.tan(T.MathUtils.degToRad((player?Math.max(68,walkReturn.fov):walkReturn.fov)/2)),8,300);
-          syncFrame();
-        }
       }
       if(mobile)studio.classList.add('large');
       makeMarks();previewCtx=film.getContext('2d',{alpha:false});setupLens();pinSelect(0);
@@ -6592,6 +6953,33 @@ function enhanceStill({width:w,height:h,data}) {
     const spare=above;above=row;row=below;below=spare;
   }
 }
+
+// File-only Web Share keeps the system's image actions available. There is no
+// browser API for selecting a Photos destination on the user's behalf.
+function photoDestination(nav, FileType=File){
+  const make=(blob,name)=>new FileType([blob],name,{type:'image/png'});
+  const accepts=file=>{try{return !!nav.canShare?.({files:[file]})}catch{return false}};
+  if(typeof nav.share!=='function'||!accepts(make(new Uint8Array([0]),'photo.png')))return null;
+  let busy=false;
+  return async function send(canvas,name){
+    if(busy)return 'busy';
+    busy=true;
+    try{
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if(!blob)return 'failed';
+      const file=make(blob,name);
+      if(!accepts(file))return 'unsupported';
+      const share=async()=>{
+        try{await nav.share({files:[file]});return 'shared'}
+        catch(error){return error.name==='AbortError'?'cancelled':error.name==='NotAllowedError'?'retry':'failed'}
+      };
+      const result=await share();
+      // The OS can expire the tap during a slow render. Retry the exact PNG.
+      return result==='retry'?share:result;
+    }catch{return 'failed'}
+    finally{busy=false}
+  };
+}
   // END PostOfficeCam/still.mjs
   const stillControls=[$('enhanceWalk'),$('enhanceCam')];
   let stillEnhancement=false;
@@ -6600,13 +6988,52 @@ function enhanceStill({width:w,height:h,data}) {
     for(const b of stillControls)b.setAttribute('aria-pressed',String(stillEnhancement));
     notifyShot(stillEnhancement?'相片增強已開 · 只套用到截圖':'相片增強已關 · 保留原圖');
   };
-  function captureStill(){
+  const sendPhoto=photoDestination(navigator);
+  const photoButtons=[];
+  let savingPhoto=false;
+  if(sendPhoto){
+    for(const [anchor,id] of [['pPng','pPhotos'],['snapWalk','savePhotosWalk']]){
+      const button=document.createElement('button');
+      button.type='button';button.id=id;button.textContent='存相';
+      button.title='開啟系統分享選單，選擇「儲存影像」';
+      button.setAttribute('aria-label','存相到相簿');
+      button.onclick=()=>captureStill(true);
+      $(anchor).after(button);photoButtons.push(button);
+    }
+    const app=document.createElement('button');app.dataset.app='photos';
+    app.innerHTML='<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 17 5-4 3 2 4-5 5 7"/></svg>存相';
+    app.onclick=()=>{showPhone(false);captureStill(true)};
+    $('pApps').append(app);photoButtons.push(app);
+  }
+  async function shareStill(send){
+    if(savingPhoto)return;
+    savingPhoto=true;
+    for(const b of photoButtons)b.disabled=true;
+    dismissPhotoRetry();
+    try{
+      const result=await send();
+      if(typeof result==='function'){
+        $('photoRetry').hidden=false;
+        $('retryPhoto').onclick=()=>shareStill(result);
+      }else if(result==='failed'||result==='unsupported'||result==='retry'){
+        notifyShot('未能開啟系統分享，請用截圖。未有下載檔案。');
+      }
+    }finally{
+      savingPhoto=false;
+      for(const b of photoButtons)b.disabled=false;
+    }
+  }
+  function dismissPhotoRetry(){$('photoRetry').hidden=true;$('retryPhoto').onclick=null}
+  $('cancelPhoto').onclick=dismissPhotoRetry;
+  function captureStill(toPhotos=false){
+    if(savingPhoto)return;
+    dismissPhotoRetry();
     const output=document.createElement('canvas');
     const pic=output.getContext('2d',{alpha:false});
     try{
       if(studioOn&&!playing&&!reelBusy&&!countdown){
         const high=!mobile&&Math.min(renderer.capabilities.maxTextureSize,ctx.getParameter(ctx.MAX_RENDERBUFFER_SIZE))>=3840;
-        const width=high?3840:1920,height=high?2160:1080;
+        const {width,height}=frameSize(filmAspect,high?3840:1920);
         const ratio=renderer.getPixelRatio(),size=renderer.getSize(new T.Vector2());
         try{
           renderer.setDrawingBufferSize(width,height,1);
@@ -6632,6 +7059,10 @@ function enhanceStill({width:w,height:h,data}) {
       }
       const enhanced=stillEnhancement;
       a.download='FM1-'+(studioOn?'Camera':'View')+(enhanced?'-Enhanced-':'-')+Date.now()+'.png';
+      if(toPhotos===true && sendPhoto){
+        shareStill(()=>sendPhoto(output,a.download));
+        dirty=true;return;
+      }
       if(mobile){
         output.toBlob(blob=>blob?reviewFile(blob,a.download):notifyShot('請再試一次'),'image/png');
         dirty=true;return;
@@ -6659,7 +7090,7 @@ function enhanceStill({width:w,height:h,data}) {
     $('lensRead').textContent=mm.toFixed(1)+' mm';
   },{passive:false});
   $('snapCam').title='暫停時儲存 '+(mobile?'1080p':'最高 4K')+' PNG';
-  $('snapWalk').onclick=$('snapCam').onclick=captureStill;
+  $('snapWalk').onclick=$('snapCam').onclick=()=>captureStill();
   function finishClip(r){
     if(!r||rec!==r)return;
     const end=!live;
@@ -6799,10 +7230,10 @@ function enhanceStill({width:w,height:h,data}) {
     }catch{}
   }));
   // Collects encoder output for either container.
-  function movieWriter(format){
+  function movieWriter(format,source=film){
     if(format==='mp4'){
       // Apple's AAC encoder adds 2112 samples of lead-in. Other platforms are unmeasured.
-      const file=mp4Writer(1280,720,/Mac|iPhone|iPad/.test(navigator.userAgent)?2112:0);
+      const file=mp4Writer(source.width,source.height,/Mac|iPhone|iPad/.test(navigator.userAgent)?2112:0);
       return {video:file.video,audio:file.audio,get frames(){return file.frames},file:ms=>file.file(ms)};
     }
     const packets=[];let frames=0,sound=false;
@@ -6810,7 +7241,7 @@ function enhanceStill({width:w,height:h,data}) {
       const bytes=new Uint8Array(chunk.byteLength);chunk.copyTo(bytes);
       packets.push({track,bytes,key:chunk.type==='key',at:Math.max(0,Math.round(chunk.timestamp/1000))});
     };
-    return {video:c=>{frames++;add(1,c)},audio:c=>{sound=true;add(2,c)},get frames(){return frames},file:ms=>webmFile(packets,ms,sound)};
+    return {video:c=>{frames++;add(1,c)},audio:c=>{sound=true;add(2,c)},get frames(){return frames},file:ms=>webmFile(packets,ms,sound,source)};
   }
   // Back-pressure without flush(): a mid-stream flush pads AAC and rewinds its timestamps.
   async function drain(encoder,limit){
@@ -6829,7 +7260,7 @@ function enhanceStill({width:w,height:h,data}) {
     await encoder.flush();
   }
   // Frame timestamps follow the shot clock, independent of recorder startup latency.
-  function webmFile(packets,ms,sound){
+  function webmFile(packets,ms,sound,source=film){
     const str=s=>new TextEncoder().encode(s);
     function num(n){
       const bytes=[];
@@ -6844,7 +7275,7 @@ function enhanceStill({width:w,height:h,data}) {
     function float(n){const buf=new ArrayBuffer(8);new DataView(buf).setFloat64(0,n);return buf}
     const head=tag(0x1a45dfa3,tag(0x4286,1),tag(0x42f7,1),tag(0x42f2,4),tag(0x42f3,8),tag(0x4282,'webm'),tag(0x4287,4),tag(0x4285,2));
     const info=tag(0x1549a966,tag(0x2ad7b1,1000000),tag(0x4489,float(ms)),tag(0x4d80,'FM1'),tag(0x5741,'FM1'));
-    const tracks=[tag(0xae,tag(0xd7,1),tag(0x73c5,1),tag(0x83,1),tag(0x86,'V_VP8'),tag(0xe0,tag(0xb0,film.width),tag(0xba,film.height)))];
+    const tracks=[tag(0xae,tag(0xd7,1),tag(0x73c5,1),tag(0x83,1),tag(0x86,'V_VP8'),tag(0xe0,tag(0xb0,source.width),tag(0xba,source.height)))];
     if(sound){
       const opus=new Blob(['OpusHead',Uint8Array.of(1,1,56,1,128,187,0,0,0,0,0)]);
       tracks.push(tag(0xae,tag(0xd7,2),tag(0x73c5,2),tag(0x83,2),tag(0x86,'A_OPUS'),tag(0x63a2,opus),tag(0x56aa,6500000),tag(0x56bb,80000000),tag(0xe1,tag(0xb5,float(48000)),tag(0x9f,1))));
@@ -7211,6 +7642,7 @@ function enhanceStill({width:w,height:h,data}) {
     trigger:$('peopleButton'),panel:$('peoplePanel'),actors:cast,change:changeVisibility
   });
 
+  $('pEye').innerHTML=$('peopleButton').innerHTML;
   const rolePick=$('rolePick'),tracks=$('eventTracks'),roleTools=$('roleTools');
   const copyEvents=list=>(list||[]).map(e=>({...e,curve:e.curve?.map(k=>({...k})),path:e.path.map(p=>({...p}))}));
   const layerOf=e=>e.actor;
@@ -7218,16 +7650,10 @@ function enhanceStill({width:w,height:h,data}) {
   function eventPose(list,p,t){
     // Clip order can change after a drag or a pickup. Hold the first visible
     // source sample before the track starts, and the preceding clip in gaps.
-    let e,first;
-    for(const candidate of list){
-      if(candidate.actor!==p.id)continue;
-      if(!first||candidate.start<first.start)first=candidate;
-      if(candidate.start<=t+1e-7&&(!e||candidate.start>e.start))e=candidate;
-    }
-    e??=first;
+    const e=heldEvent(list,t,p.id);
     if(!e)return {x:p.x,y:p.y,r:p.r,pose:p.pose,ride:p.ride,stride:0,gait:0};
-    const path=e.path,ended=t>=e.end;
-    t=sourceAt(e,Math.max(t,e.start)).s;
+    const path=e.path;
+    t=sourceAt(e,Math.max(e.start,Math.min(e.end,t))).s;
     let lo=0,hi=path.length;
     while(hi-lo>1){const m=(lo+hi)>>1;if(path[m].t<=t)lo=m;else hi=m}
     const a=path[lo],b=path[hi]||a,u=a===b?0:T.MathUtils.clamp((t-a.t)/(b.t-a.t),0,1);
@@ -7241,7 +7667,7 @@ function enhanceStill({width:w,height:h,data}) {
     const bike=a.bikeKind?{bikeKind:a.bikeKind,bikeApproach:a.bikeApproach,bikeRelease:a.bikeRelease,
       bikeTime:a.bikeApproach&&!b.bikeApproach?a.bikeTime:mix('bikeTime')}:{};
     return {...bike,ride:sampleRide(a.ride,b.ride,u),parked:a.parked,office:chair,joints,seat:a.seat,drive:mix('drive'),sit:mix('sit'),origin:a.origin,goal:a.goal,carry:!!a.carry,sip:mix('sip'),press:mix('press'),button:a.button,bottle:a.bottle,x:mix('x'),y:mix('y'),r:a.r+((b.r-a.r+540)%360-180)*u,
-      stride:mix('stride'),gait:ended?0:mix('gait'),pose:a.pose};
+      stride:mix('stride'),gait:mix('gait'),pose:a.pose};
   }
   function staticRole(list,stage){
     if(!stage||list?.some(e=>e.actor===stage.id))return null;
@@ -7336,7 +7762,7 @@ function enhanceStill({width:w,height:h,data}) {
       const at=positionTime(),value={...(restore?.value??eventPose(events,p,at))};
       staged={p,view,value,layer:p.id,at,hold:restore?!!restore.hold:events.some(e=>e.actor===p.id)};
       $('actPose').value=value.pose;
-      if(!restore)notifyShot(mobile?'搖桿試位 · 拖動轉向 · 揀姿勢再錄動作':'WASD 試位 · 拖動轉向 · 0–5 姿勢 · R 錄動作');
+      if(!restore&&$('pEventTracks').hidden)notifyShot(mobile?'搖桿試位 · 拖動轉向 · 揀姿勢再錄動作':'WASD 試位 · 拖動轉向 · 0–5 姿勢 · R 錄動作');
     }
     selectedEvent=null;paintEvents();dirty=true;
   }
@@ -7531,6 +7957,10 @@ function enhanceStill({width:w,height:h,data}) {
     const gap=takeGap(performer.p,start);
     if(!gap||staged!==performer)return notifyShot('呢段時間未能錄製，請再揀空位');
     start=gap.start;
+    if(events.some(e=>e.actor===performer.p.id&&Math.abs(e.end-start)<1e-7)){
+      performer.value=eventPose(events,performer.p,start);
+      performer.hold=true;
+    }
     if(!performer.hold)delete performer.value.joints;
     movement={...performer,start,end:gap.end,path:[{...performer.value,t:start}]};
     staged=null;
@@ -7563,7 +7993,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(path.at(-1).t<end)advanceMotion(end);
     const e={id:rid(),layer:movement.layer,actor:p.id,start,end,path};
     const atCut=events.some(o=>o.actor===p.id&&Math.abs(o.start-end)<1e-7);
-    const pose={value:atCut?eventPose(events,p,end):path.at(-1),hold:atCut||movement.hold,
+    const pose={value:atCut?eventPose(events,p,end):path.at(-1),hold:true,
       yaw:movement.view.rotation.y,pitch:movement.view.rotation.x,layer:movement.layer};
     events=withTake(e);
     monitor.removeAttribute('data-follow');
@@ -7806,7 +8236,8 @@ function enhanceStill({width:w,height:h,data}) {
         let a=e.start,b=e.end;
         handle.onpointermove=m=>{
           if(!handle.hasPointerCapture(m.pointerId))return;
-          const at=Math.round(((left?e.start:e.end)+(m.clientX-x)*unit)*30)/30;
+          const raw=(left?e.start:e.end)+(m.clientX-x)*unit;
+          const at=magnet(raw,unit,[e],[0],positionTime(),Math.round(raw*30)/30);
           if(left)a=T.MathUtils.clamp(at,low,first-1/30);
           else b=T.MathUtils.clamp(at,last+1/30,high);
           handle.style.left=100*(left?a:b)/total+'%';
@@ -7884,14 +8315,21 @@ function enhanceStill({width:w,height:h,data}) {
   }
   function bindEventDrag(clip,row,e,total){
     clip.onpointerdown=ev=>{
-      if(playing||reelBusy||ev.button!==0)return;
+      if(row===compact){
+        ev.stopPropagation();
+        e=events.find(c=>c.id===e.id);
+      }
+      if(!e||playing||reelBusy||ev.button!==0||movement||countdown||actorLock||blocked(e.actor))return;
+      const head=positionTime();
       const x=ev.clientX,unit=total/row.getBoundingClientRect().width,len=e.end-e.start;
       let moved=false,dest=e.start;
       clip.setPointerCapture(ev.pointerId);
       clip.onpointermove=m=>{
         if(!clip.hasPointerCapture(m.pointerId)||!moved&&Math.abs(m.clientX-x)<4)return;
+        if(!moved)checkpoint();
         moved=true;
-        const wanted=Math.round((e.start+(m.clientX-x)*unit)*30)/30;
+        const raw=e.start+(m.clientX-x)*unit;
+        const wanted=magnet(raw,unit,[e],[0,len],head,Math.round(raw*30)/30);
         let first=0,best=Infinity;
         for(const next of [...events.filter(o=>o!==e&&layerOf(o)===layerOf(e)).sort((a,b)=>a.start-b.start),{start:total}]){
           if(next.start-first>=len-1e-7){
@@ -7901,7 +8339,7 @@ function enhanceStill({width:w,height:h,data}) {
           first=next.end;
         }
         const offset=(dest-e.start)/unit;
-        clip.style.transform='translateX('+offset+'px)';
+        clip.style.transform='translate('+offset+'px,'+(row===compact?'-50%':'0')+')';
         if(e===selectedEvent){
           for(const grip of row.querySelectorAll('.rateEdge'))grip.style.transform='translateX(calc(-50% + '+offset+'px))';
           if(rateOpen)for(const dot of tracks.querySelectorAll('.rateDot'))dot.style.marginLeft=offset+'px';
@@ -7909,13 +8347,22 @@ function enhanceStill({width:w,height:h,data}) {
         $('timecode').textContent=dest.toFixed(2)+' – '+(dest+len).toFixed(2)+' s';
       };
       clip.onpointerup=m=>{
-        if(!moved||!clip.hasPointerCapture(m.pointerId))return;
+        if(!clip.hasPointerCapture(m.pointerId))return;
+        clip.style.transform='';
+        if(!moved){
+          if(row===compact){
+            const p=catalog[e.actor];if(!p.rig)fetchActor(p);
+            seekTo(e.start/total);arm(p);eventControls.show();updateCameraUI();
+          }
+          return;
+        }
         // Preserve original sample times. Only the clip's timeline origin moves.
         e.curve=scaleCurve(e,1);e.start=dest;e.end=dest+len;
-        if(staged)arm(null);
-        selectedEvent=e;ratePoint=null;seekTo(dest/total);paintEvents();saveProject();
+        if(staged&&row!==compact)arm(null);
+        if(staged)staged.at=-1;
+        selectedEvent=e;ratePoint=null;seekTo(dest/total);paintEvents();saveProject();checkpoint();dirty=true;
       };
-      clip.onpointercancel=()=>{if(moved){paintEvents();seekTo(positionTime()/total)}};
+      clip.onpointercancel=()=>{clip.style.transform="";if(moved){paintEvents();seekTo(positionTime()/total)}};
     };
   }
   function overlapsClip(actor,start,end,except=null){
@@ -8023,7 +8470,7 @@ function enhanceStill({width:w,height:h,data}) {
         row.onclick=ev=>{
           if(ev.target!==row||playing||countdown||reelBusy||actorLock||blocked(id))return;
           const rect=row.getBoundingClientRect();
-          const t=T.MathUtils.clamp((ev.clientX-rect.left)/rect.width,0,1)*total;
+          const t=magnet(T.MathUtils.clamp((ev.clientX-rect.left)/rect.width,0,1)*total,total/rect.width);
           const gap=takeGap(p,t);
           if(!gap)return notifyShot('請揀至少一格嘅空位');
           seekTo(gap.start/total);
@@ -8139,7 +8586,7 @@ function enhanceStill({width:w,height:h,data}) {
   let lastDraft='',savingDraft=false;
   function draftStamp(){
     // Paths and speed edits are saved on commit. Avoid serialising long takes while idle.
-    return JSON.stringify([project.id,project.name,frames,focusKeys,frames.length?null:draftCamera,activeKey,seek,
+    return JSON.stringify([project.id,project.name,filmAspect,shutterSpeed,frames,focusKeys,frames.length?null:draftCamera,activeKey,seek,
       motionTime(),rig.value,inTime,outTime,editingShot,$('shotName').value,handheld.length,
       encodeLayout(),lighting,lightClips,trackFlags,festive,festiveLit,seasonTree,airWanted,staticRoles,stageSnapshot(),movement?.path.length,takeMotion?.path.length]);
   }
@@ -8218,7 +8665,7 @@ function enhanceStill({width:w,height:h,data}) {
     const captured=takeMotion?.changed&&takeMotion.path.length>1?takeMotion.path:handheld;
     const travel=Math.max(1,captured.at(-1)?.at||0);
     // Completed paths are immutable. A clip edit replaces its curve or slices a new path.
-    return {sceneState:sceneState(),focusKeys:focusKeys.map(k=>({...k})),trackFlags,actorLock,parkedStage,staticRoles,lightClips:cloneLights(lightClips),events:historyOnly?clips.map(e=>({...e})):copyEvents(clips),stage:stageSnapshot(),
+    return {aspect:filmAspect,shutter:shutterSpeed,sceneState:sceneState(),focusKeys:focusKeys.map(k=>({...k})),trackFlags,actorLock,parkedStage,staticRoles,lightClips:cloneLights(lightClips),events:historyOnly?clips.map(e=>({...e})):copyEvents(clips),stage:stageSnapshot(),
       keys:frames.map(pose),draft:frames.length?null:pose(draftCamera),
       activeKey,seek:playing?playFraction():seek,travel:motionTime(),rig:rig.value,
       handheld:captured.map(f=>({...pose(f),u:f.at/travel})),inTime,outTime,editingShot,shotName:$('shotName').value,
@@ -8280,7 +8727,11 @@ function enhanceStill({width:w,height:h,data}) {
     positionActors([],0);
     if(r!==scratch){scratch=null;initialStamp=''}
     project=r;
-    const c=r.camera;trackFlags=c?.trackFlags||{};setActorLock(!!c?.actorLock);loadRoles(c);closeLights();lightClips=cloneLights(c?.lightClips);events=copyEvents(c?.events);arm(null);
+    const c=r.camera;
+    if(!restoring)setFlight(false);
+    shutterSpeed=c?(c.shutter||60):(sessionOptics?.shutter||shutterSpeed);
+    setFrameFormat(c?c.aspect:sessionOptics?.aspect??(studioOn?filmAspect:camera.aspect<.95?'9:16':'16:9'));
+    trackFlags=c?.trackFlags||{};setActorLock(!!c?.actorLock);loadRoles(c);closeLights();lightClips=cloneLights(c?.lightClips);events=copyEvents(c?.events);arm(null);
     libraryMode=library;loadedSource=null;
     groupReset();focusSelection.clear();resetTrim();frames=[];draftCamera=null;activeKey=0;seek=null;
     $('duration').value=c?.travel??6;rig.value=c?.rig||'track';
@@ -8333,7 +8784,7 @@ function enhanceStill({width:w,height:h,data}) {
     releaseStick();keys.clear();pointers.clear();openBlind(false);showOptions(false);
     await readyReel;
     if(studioOn||home.open)return;
-    if(!project)project=scratch=nextReel();
+    project=scratch=nextReel();initialStamp='';
     studio.classList.add('large');
     $('bigCam').setAttribute('aria-label','返回平面圖');
     enterReel(project,library,true);openedHere=true;
@@ -8483,7 +8934,7 @@ function enhanceStill({width:w,height:h,data}) {
   }
   $('useTake').onclick=()=>{
     if(cameraBlocked()||playing||!handheld.length)return;
-    resetTrim();loadPose({keys:handheld,travel:Math.max(1,handheld.at(-1).at),rig:'track',a:0});
+    resetTrim();loadPose({aspect:filmAspect,shutter:shutterSpeed,keys:handheld,travel:Math.max(1,handheld.at(-1).at),rig:'track',a:0});
     statusReel('已載入手持路徑，可剪輯及加入分鏡板。');
   };
   function sourceShot(){
@@ -8491,7 +8942,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(rig.value==='gimbal')throw Error('請先預覽手持運鏡，停止後載入手持路徑。');
     const total=timeline(),a=inTime,b=Math.min(total,outTime??total);
     if(b-a<1/30-.00001)throw Error('出點要比入點遲至少一格。');
-    return {sceneState:sceneState(),focusKeys:focusKeys.map(k=>({...k})),trackFlags,actorLock,staticRoles,parkedStage:stageSnapshot()||parkedStage,lightClips:cloneLights(lightClips),events:copyEvents(events),id:rid(),name:$('shotName').value.trim()||'Shot '+String(project.shots.length+1).padStart(2,'0'),
+    return {aspect:filmAspect,shutter:shutterSpeed,sceneState:sceneState(),focusKeys:focusKeys.map(k=>({...k})),trackFlags,actorLock,staticRoles,parkedStage:stageSnapshot()||parkedStage,lightClips:cloneLights(lightClips),events:copyEvents(events),id:rid(),name:$('shotName').value.trim()||'Shot '+String(project.shots.length+1).padStart(2,'0'),
       a,b,total,travel:motionTime(),rig:rig.value,sound:airWanted,lights:{...lighting},festive,festiveLit,seasonTree,layout:encodeLayout(),
       keys:(frames.length?frames:[draftCamera]).map(f=>({...copyPose(f),u:f.u,at:f.at}))};
   }
@@ -8504,6 +8955,8 @@ function enhanceStill({width:w,height:h,data}) {
     })};
   }
   function loadPose(shot){
+    shutterSpeed=shot.shutter||60;
+    setFrameFormat(shot.aspect);
     focusKeys=(shot.focusKeys||[]).map(k=>({...k}));focusSelection.clear();
     rig.value=shot.rig;$('keyTools').hidden=false;
     $('duration').value=shot.travel;frames=unpack(shot).keys;activeKey=0;
@@ -8679,6 +9132,7 @@ function enhanceStill({width:w,height:h,data}) {
     });
   }
   function renderShot(shot,time){
+    prepareOutput(shot);
     if(renderer.getContext().isContextLost())throw Error('顯示卡中斷，請等畫面恢復後再匯出。');
     if(loadedSource!==shot.id){
       setLighting(shot.lights);season(!!shot.festive,shot.festiveLit!==false,shot.seasonTree);layoutFor(shot.layout,shot.sceneState);loadedSource=shot.id;
@@ -8689,12 +9143,12 @@ function enhanceStill({width:w,height:h,data}) {
     const d=Math.PI/180;
     shotCam.rotation.set(x*d,-y*d,-f.bank*d,'YXZ');
     shotCam.fov=T.MathUtils.radToDeg(2*Math.atan(10.125/f.mm));shotCam.updateProjectionMatrix();
-    const pin=pinLayer.visible,ratio=renderer.getPixelRatio(),w=gl.width,h=gl.height,a=Math.min(w,h*16/9),b=a*9/16;
+    const pin=pinLayer.visible,ratio=renderer.getPixelRatio(),w=gl.width,h=gl.height,a=Math.min(w,h*shotCam.aspect),b=a/shotCam.aspect;
     try{
       pinLayer.visible=false;
       renderer.setViewport(0,0,a/ratio,b/ratio);
       renderCamera(shotCam);
-      outCtx.drawImage(gl,0,h-b,a,b,0,0,1280,720);
+      outCtx.drawImage(gl,0,h-b,a,b,0,0,screen.width,screen.height);
       if(renderer.getContext().isContextLost())throw Error('顯示卡中斷，請等畫面恢復後再匯出。');
     }finally{
       renderer.setViewport(0,0,w/ratio,h/ratio);pinLayer.visible=pin;
@@ -8792,7 +9246,7 @@ function enhanceStill({width:w,height:h,data}) {
             // Reverse video by seeking on decoded frames, including on Safari.
             t=Math.max(0,t+(now-clock)*rate/1000);
             if(!video.seeking&&video.readyState>=2){
-              outCtx.drawImage(video,0,0,1280,720);lastDraw=video.currentTime;
+              outCtx.drawImage(video,0,0,screen.width,screen.height);lastDraw=video.currentTime;
               video.currentTime=t;
             }
           }
@@ -8801,7 +9255,7 @@ function enhanceStill({width:w,height:h,data}) {
             dispose();sync();
           }else if(!video.seeking&&video.readyState>=2){
             if(!frozen()&&rate>0)t=limit(video.currentTime,0,length);
-            if(lastDraw!==video.currentTime){outCtx.drawImage(video,0,0,1280,720);lastDraw=video.currentTime}
+            if(lastDraw!==video.currentTime){outCtx.drawImage(video,0,0,screen.width,screen.height);lastDraw=video.currentTime}
           }
           if(video?.ended&&!frozen()&&rate>0)t=length;
         }
@@ -8881,11 +9335,11 @@ function enhanceStill({width:w,height:h,data}) {
   }
   async function encodeFrames(shot,prefix,format){
     const ms=Math.round((shot.b-shot.a)*1000),count=Math.max(1,Math.ceil((shot.b-shot.a)*30-1e-6));
-    const writer=movieWriter(format);
+    const writer=movieWriter(format,screen);
     let failure,encoder,audio;
     const fail=e=>failure=e;
     try{
-      encoder=new VideoEncoder({output:writer.video,error:fail});encoder.configure(codecs[format].video);
+      encoder=new VideoEncoder({output:writer.video,error:fail});encoder.configure({...codecs[format].video,width:screen.width,height:screen.height});
       for(let i=0;i<count;i++){
         checkStop();if(failure)throw failure;
         renderShot(shot,shot.a+i/30);
@@ -9027,7 +9481,7 @@ function enhanceStill({width:w,height:h,data}) {
         if(preview)for(const card of $('rShots').children)card.toggleAttribute('data-active',card.dataset.shot===shot.id);
         statusReel(prefix);
         current=shot.name;
-        const clip=unpack(shot);
+        const clip=unpack(shot);prepareOutput(shot);
         layoutFor(shot.layout,shot.sceneState);
         season(!!shot.festive,shot.festiveLit!==false,shot.seasonTree);
         if(treeGroup.visible){await treeLoad;checkStop()}
@@ -9275,6 +9729,7 @@ function enhanceStill({width:w,height:h,data}) {
   $('camUndo').onclick=()=>applyHistory(false);
   $('camRedo').onclick=()=>applyHistory(true);
   function flyKey(dt){
+    if(aerialOn&&![...keys].some(k=>'wasdeq'.includes(k))&&!steering.lengthSq())flightAge=0;
     if(quickPlan)return;
     if(studioOn&&staged&&!playing){
       if(recalledFrame)return;
@@ -9298,6 +9753,16 @@ function enhanceStill({width:w,height:h,data}) {
       move.addScaledVector(side,Number(keys.has('d'))-Number(keys.has('a'))+steering.x);
       move.y=Number(keys.has('e'))-Number(keys.has('q'));
       if(move.lengthSq()){
+        if(aerialOn&&!takeMotion){
+          if(!f.manual)aimAngles(f,...angles(f));
+          const next=aerialStep({x:f.eye.x,y:f.eye.y,z:f.eye.z,pan:f.yaw*Math.PI/180},{
+            right:Number(keys.has('d'))-Number(keys.has('a'))+steering.x,
+            forward:Number(keys.has('w'))-Number(keys.has('s'))-steering.y,
+            lift:move.y,held:flightAge,fast:keys.has('shift')
+          },dt,{speed:3.2,bounds:cameraBounds});
+          flightAge=next.held;
+          movePin(f.eye,next.pose.x,next.pose.y,next.pose.z);pinSelect(0);dirty=true;return;
+        }
         move.clampLength(0,1).multiplyScalar(dt*(keys.has('shift')?2.35:.88));
         if(takeMotion){
           const o=takeMotion;
