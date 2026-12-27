@@ -177,8 +177,18 @@ async function model(raw) {
 }
 
 const pos = (x, y, z) => new T.Vector3(x, z, -y);
+const parkedCycles=[
+  {kind:'giant',x:-2.79,z:2.556,lean:.064},
+  {kind:'wine',x:-4.64,z:2.595,lean:.041},
+  {kind:'cargo',x:-6.65,z:2.455,lean:0}
+];
 const views = {
-  bike:[pos(-1.47,-.682,1.16),pos(-2.89,-2.53,.29),'左邊欄杆 · 紅色單車',mobile?75:46],
+  bike:innerWidth<innerHeight
+    ?[pos(-1.47,-.60,1.48),pos(-3.55,-2.52,.38),'左邊欄杆 · 三部車',68]
+    :[pos(-4.52,-.32,1.02),pos(-4.72,-2.50,.32),'左邊欄杆 · 三部車',T.MathUtils.radToDeg(2*Math.atan(1.42/Math.max(1.12,innerWidth/innerHeight)))],
+  giant:[pos(-2.19,-.61,.77),pos(-2.79,-2.55,.29),'紅白 GIANT',mobile?62:42],
+  wine:[pos(-4.19,-.56,.75),pos(-4.65,-2.59,.26),'酒紅單車',mobile?62:42],
+  cargo:[pos(-5.68,-.40,1.18),pos(-6.63,-2.45,.34),'青綠三輪車',mobile?65:45],
   front: [pos(0,-2.64,1.00), pos(0,1.33,1.02), '街市走廊', mobile?77:61],
   sign: [pos(0,-2.58,2.06), pos(0,-.215,3.015), '門口招牌', 49],
   inside: [pos(.15,.43,1.57), pos(.15,4.04,1.48), '舖內'],
@@ -957,7 +967,8 @@ function distanceTo(p,x,y) {
 function canWalk(x,z,filming=false){
   if(filming&&z>=2.53&&z<=7.5&&x>=-3.9&&x<=3.7)return true;
   const y=-z;
-  if(!filming&&Math.abs(x+2.91)<1.01&&z>2.17)return false;
+  if(!filming && z>2 && parkedCycles.some(({x:cx,z:cz,kind})=>
+    Math.abs(x-cx)<(kind==='cargo'?1.10:.98) && z>cz-(kind==='cargo'?.46:.39)))return false;
   if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.44)return false;
   if(x < -7.70){
     if(x < -8.34)return x>-11.974 && Math.abs(y+1.74)<1.825;
@@ -1192,119 +1203,243 @@ async function main() {
   const geometry=await model(sceneData);
   sceneData=null;
   scene.add(geometry);findTreads(geometry);
-  // Parked at the west end of the rail. Batch the small parts by finish.
-  function marketBike(){
-    const bike=new T.Group(),V=(...a)=>new T.Vector3(...a),up=V(0,1,0),batches=new Map();
-    const paint=0xb61921,rubber=0x171819,metal=0xabb1b6,black=0x303234,leather=0x44291c;
-    function part(g,c,center){
-      if(center)g.translate(...center);
-      const m=batches.get(c)||{p:[],n:[],i:[]},offset=m.p.length/3;
-      for(const index of g.index.array)m.i.push(index+offset);
-      m.p.push(...g.attributes.position.array);m.n.push(...g.attributes.normal.array);
-      batches.set(c,m);g.dispose();
-    }
-    function rod(a,b,r,c=metal){
-      const d=V(...b).sub(V(...a)),len=d.length();
-      const g=new T.CylinderGeometry(r,r,len,r<.006?5:10);
-      g.applyQuaternion(new T.Quaternion().setFromUnitVectors(up,d.normalize()));
-      part(g,c,V(...a).lerp(V(...b),.5).toArray());
-    }
-    function curve(points,r,c=metal){
-      part(new T.TubeGeometry(new T.CatmullRomCurve3(points.map(a=>V(...a))),20,r,7),c);
-    }
-    const box=(a,b,c)=>part(new T.BoxGeometry(...b),c,a);
-    const oval=(a,b,c)=>part(new T.SphereGeometry(1,18,10).scale(...b),c,a);
-    for(const x of [-.53,.53]){
-      const hub=[x,.314,0],rear=x<0;
-      for(const [r,t,c] of [[.293,.021,rubber],[.271,.009,metal],[.287,.003,0xd4b998]])
-        part(new T.TorusGeometry(r,t,9,52),c,hub);
-      for(let i=0;i<28;i++){
-        const a=i*Math.PI/14;
-        rod([x,.314,i%2?.027:-.027],[x+.27*Math.cos(a),.314+.27*Math.sin(a),0],.00145);
-      }
-      rod([x,.314,-.067],[x,.314,.067],.022);
-      const mudguard=new T.TorusGeometry(.332,.021,8,35,2.47);
-      mudguard.scale(1,1,1.48).rotateZ(rear?.8:-.14);part(mudguard,paint,hub);
-      box([x-.179,.361,0],[.057,.024,.014],0xff9a24);
-      for(const s of [-1,1]){
-        const end=[x,.314,s*.041];
-        rod(end,[x+Math.sign(x)*.327,.354,s*.018],.0035);
-        if(rear){
-          rod(end,[-.116,.674,0],.011,paint);
-          rod(end,[-.051,.301,0],.012,paint);
-          rod(end,[-.697,.705,s*.061],.006);
-          rod(end,[-.372,.705,s*.061],.006);
-          rod([-.732,.705,s*.061],[-.136,.705,s*.061],.007);
-        }else{
-          curve([end,[.486,.365,s*.044],[.396,.616,s*.036],[.39,.645,0]],.014,paint);
-          rod(end,[.61,.712,s*.103],.005);
-        }
-      }
-    }
-    for(let i=0;i<6;i++)rod([-.732+i*.082,.705,-.06],[-.732+i*.082,.705,.06],.005);
-    box([-.753,.686,0],[.024,.045,.086],0x991018);
-    const crank=[-.051,.301,0];
-    rod(crank,[-.14,.73,0],.021,paint);
-    rod([-.14,.73,0],[-.166,.846,0],.015);
-    curve([crank,[.094,.352,0],[.278,.513,0],[.394,.65,0]],.026,paint);
-    curve([[-.094,.489,0],[.076,.486,0],[.21,.571,0],[.365,.748,0]],.017,paint);
-    rod([.401,.608,0],[.337,.83,0],.027,paint);
-    rod([.389,.648,0],[.378,.684,0],.028,0xf8dfb1);
-    rod([.333,.846,0],[.302,.967,0],.013);
-    rod([.36,.755,0],[.326,.86,0],.014);
-    oval([-.158,.848,0],[.111,.036,.093],leather);
-    oval([-.072,.85,0],[.089,.022,.041],leather);
-    rod([-.53,.314,-.059],[-.051,.301,-.059],.035,paint);
-    rod([-.051,.301,-.073],[-.051,.301,-.047],.089,paint);
-    part(new T.TorusGeometry(.071,.004,6,28),metal,[-.051,.301,-.074]);
-    for(const s of [-1,1]){
-      const pedal=[-.05+.123*s,.301-.081*s,s*.086];
-      rod([-.051,.301,s*.083],pedal,.011);
-      box([pedal[0],pedal[1],s*.123],[.071,.023,.095],rubber);
-      box([pedal[0]+.036,pedal[1],s*.123],[.003,.012,.061],0xe79119);
-      curve([[.302,.967,0],[.301,.994,s*.115],[.251,1.037,s*.186],[.18,1.039,s*.217]],.011);
-      rod([.202,1.04,s*.208],[.085,1.04,s*.245],.018,leather);
-      rod([.208,1.025,s*.201],[.128,.996,s*.258],.006);
-      curve([[.21,1.025,s*.2],[.366,.922,s*.126],[.26,.761,s*.065],[.396,.598,s*.04]],.0038,rubber);
-    }
-    oval([.204,1.065,-.182],[.024,.021,.024],metal);
-    box([.596,.708,0],[.302,.014,.32],black);
-    for(const s of [-1,1]){
-      for(let i=0;i<=16;i++){
-        const t=(i-8)/8;
-        rod([.596+.15*t,.71,.16*s],[.596+.185*t,.961,.195*s],.0027,black);
-        rod([.596+.15*s,.71,.16*t],[.596+.185*s,.961,.195*t],.0027,black);
-      }
-      for(let i=0;i<=9;i++){
-        const k=i/9,w=.15+.035*k,h=.16+.035*k,y=.71+.251*k,r=i===9?.006:.0024;
-        rod([.596-w,y,s*h],[.596+w,y,s*h],r,black);
-        rod([.596+s*w,y,-h],[.596+s*w,y,h],r,black);
-      }
-    }
-    oval([.76,.688,0],[.036,.032,.034],metal);
-    oval([.789,.688,0],[.01,.024,.026],0xfdf4ce);
-    rod([-.25,.294,-.062],[-.34,.017,-.216],.009,black);
-    for(const [color,m] of batches){
-      const g=new T.BufferGeometry();
-      g.setAttribute('position',new T.Float32BufferAttribute(m.p,3));
-      g.setAttribute('normal',new T.Float32BufferAttribute(m.n,3));g.setIndex(m.i);
-      bike.add(new T.Mesh(g,new T.MeshStandardMaterial({color,roughness:color===paint?.27:color===metal?.35:.74,metalness:color===metal?.74:.13})));
-    }
-    bike.name='Market · red city bicycle';
-    bike.position.set(-2.91,-.248,2.532);bike.rotation.x=.045;
-    scene.add(bike);
+  // Three static, full-scale bikes. Build in local metres, along +X.
+  // Batch tubes, spokes and basket wires into one indexed surface per finish.
+  function parkCycles(){
+    const V=(...a)=>new T.Vector3(...a),up=V(0,1,0),tau=2*Math.PI;
+    const steel=0xd3d6d6,alloy=0x868b8e,rubber=0x19191d,grip=0x252528,dark=0x37343a,
+      white=0xf3f3e9,red=0xd7132c,wine=0x831124,teal=0x008d8b,rust=0x794832;
+    const materials=new Map();
     const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
-    const ctx=canvas.getContext('2d'),gradient=ctx.createRadialGradient(32,32,0,32,32,32);
-    gradient.addColorStop(0,'rgba(32,21,13,.72)');gradient.addColorStop(1,'rgba(32,21,13,0)');
-    ctx.fillStyle=gradient;ctx.fillRect(0,0,64,64);
+    const ctx=canvas.getContext('2d'),fade=ctx.createRadialGradient(32,32,0,32,32,32);
+    fade.addColorStop(0,'rgba(23,15,11,.79)');fade.addColorStop(1,'rgba(23,15,11,0)');
+    ctx.fillStyle=fade;ctx.fillRect(0,0,64,64);
     const shadow=new T.MeshBasicMaterial({map:new T.CanvasTexture(canvas),transparent:true,depthWrite:false});
     const plane=new T.PlaneGeometry(1,1);
-    for(const [x,z,w,h] of [[0,0,2.2,.41],[-.53,0,.38,.115],[.53,0,.38,.115],[-.34,-.216,.1,.064]]){
-      const shade=new T.Mesh(plane,shadow);
-      shade.rotation.x=-Math.PI/2;shade.scale.set(w,h,1);shade.position.set(-2.91+x,-.246,2.532+z);scene.add(shade);
+    for(const {kind,x,z,lean} of parkedCycles){
+      const cargo=kind==='cargo',giant=kind==='giant',paint=cargo?teal:giant?white:wine;
+      const bike=new T.Group(),batches=new Map();
+      bike.name='Market · '+kind;bike.position.set(x,-.248,z);bike.rotation.x=lean;
+      scene.add(bike);
+      function shade(dx,dz,w,h){
+        const m=new T.Mesh(plane,shadow);
+        m.rotation.x=-Math.PI/2;m.position.set(x+dx,-.245,z+dz);m.scale.set(w,h,1);scene.add(m);
+      }
+      shade(0,0,2.16,cargo?.81:.45);
+      function part(g,c,center){
+        if(center)g.translate(...center);
+        const b=batches.get(c)||{p:[],n:[],i:[]},base=b.p.length/3;
+        for(const i of g.index.array)b.i.push(base+i);
+        b.p.push(...g.attributes.position.array);b.n.push(...g.attributes.normal.array);
+        batches.set(c,b);g.dispose();
+      }
+      function rod(a,b,r,c=steel,endR=r){
+        const d=V(...b).sub(V(...a)),len=d.length();
+        const g=new T.CylinderGeometry(endR,r,len,r<.005?5:12);
+        g.applyQuaternion(new T.Quaternion().setFromUnitVectors(up,d.normalize()));
+        part(g,c,V(...a).lerp(V(...b),.5).toArray());
+      }
+      function tube(points,r,c=steel){
+        part(new T.TubeGeometry(new T.CatmullRomCurve3(points.map(a=>V(...a))),points.length*4,r,8),c);
+      }
+      const box=(p,size,c)=>part(new T.BoxGeometry(...size),c,p);
+      const oval=(p,size,c)=>part(new T.SphereGeometry(1,18,10).scale(...size),c,p);
+      const hoop=(p,r,t,c)=>part(new T.TorusGeometry(r,t,7,64),c,p);
+      // Wrap the lettering round the visible half of the tube.
+      function decal(a,b,r,text,ink){
+        const map=document.createElement('canvas');map.width=1024;map.height=160;
+        const pen=map.getContext('2d');pen.font='italic 900 132px Arial, sans-serif';
+        pen.scale(962/pen.measureText(text).width,1);pen.fillStyle=ink;pen.fillText(text,8,126);
+        const tex=new T.CanvasTexture(map);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=4;
+        const u=V(...a),v=V(...b),len=u.distanceTo(v),axis=v.clone().sub(u).normalize();
+        const across=V(0,0,-1).cross(axis),g=new T.PlaneGeometry(1,1,1,16);
+        const pos=g.attributes.position;
+        for(let i=0;i<pos.count;i++){
+          const angle=pos.getY(i)*2.15;
+          const p=u.clone().addScaledVector(axis,(pos.getX(i)+.5)*len).addScaledVector(across,r*Math.sin(angle));
+          pos.setXYZ(i,p.x,p.y,p.z-r*Math.cos(angle));
+        }
+        g.computeVertexNormals();
+        bike.add(new T.Mesh(g,new T.MeshStandardMaterial({map:tex,transparent:true,depthWrite:false,roughness:.4})));
+      }
+      function wheel(cx,cz,R,rear){
+        const center=[cx,R,cz],t=cargo?.024:.0135,deep=!giant&&rear&&!cargo;
+        hoop(center,R-t,t,rubber);
+        if(!giant&&!rear&&!cargo)hoop(center,R-.019,.0137,0xf4deb1);
+        hoop(center,R-2*t-.004,.006,steel);
+        const inner=R-2*t-(deep?.043:.019);
+        part(new T.CylinderGeometry(R-2*t,inner,.019,64,1,true).rotateX(Math.PI/2),dark,[cx,R,cz-.0095]);
+        part(new T.CylinderGeometry(inner,R-2*t,.019,64,1,true).rotateX(Math.PI/2),dark,[cx,R,cz+.0095]);
+        hoop(center,inner,.003,dark);
+        for(let j=0;j<32;j++){
+          const a=j*tau/32,b=a+(j%4<2?1:-1)*.59;
+          rod([cx+.019*Math.cos(b),R+.019*Math.sin(b),cz+(j%2?.026:-.026)],
+            [cx+inner*Math.cos(a),R+inner*Math.sin(a),cz],.00115,cargo?alloy:steel);
+        }
+        rod([cx,R,cz-.057],[cx,R,cz+.057],.012,steel);
+        for(const side of [-1,1]){
+          rod([cx,R,cz+side*.023],[cx,R,cz+side*.029],.022,alloy);
+          rod([cx,R,cz+side*.052],[cx,R,cz+side*.063],.009,dark);
+        }
+        rod([cx,R+inner,cz],[cx,R+inner-.021,cz],.0026,steel);
+        shade(cx,cz,.44,.143);
+      }
+      const R=cargo?.26:.339,front=cargo?.62:.505,rear=cargo?-.685:-.50;
+      wheel(front,0,R,false);
+      if(cargo){
+        for(const side of [-1,1])wheel(rear,.337*side,R,true);
+        rod([rear,R,-.347],[rear,R,.347],.018,dark);
+      }else wheel(rear,0,R,true);
+      const crank=[-.071,.285,0],post=[-.218,cargo?.608:.788,0];
+      const fork=[.387,cargo?.597:.714,0],head=[.346,cargo?.693:.825,0];
+      if(!cargo){
+        rod(crank,post,.016,paint);
+        rod(post,head,.016,paint);
+        rod(fork,head,.021,paint);
+        rod(crank,fork,.022,paint);
+        if(giant){
+          const along=t=>V(...crank).lerp(V(...fork),t).toArray();
+          rod(along(.207),along(.892),.0227,red);
+          decal(along(.842),along(.26),.0234,'GIANT','#ffffff');
+          rod([-.165,.606,0],[-.153,.567,0],.0166,red);
+          tube([[.551,.946,.205],[.445,.987,.166],[.27,.862,.065],[.209,.828,.024],[-.188,.797,.02],[-.30,.776,.026],[-.385,.694,0]],.0029,red);
+        }else{
+          decal([.24,.823,0],[-.046,.799,0],.0171,'handscrew','#f7c5ad');
+        }
+        for(const s of [-1,1]){
+          const a=[rear,R,s*.045];
+          rod(a,[-.208,.76,s*.012],.009,paint,.012);
+          rod(a,[-.071,.285,s*.019],.012,paint);
+          tube([[front,R,s*.047],[.459,.409,s*.041],[.402,.638,s*.039],[.38,.711,s*.012]],.013,giant?steel:wine);
+          if(giant){
+            rod([.404,.63,.036*s],[.414,.59,.038*s],.0146,red);
+            rod([.413,.594,.038*s],[.41,.606,.037*s],.0149,white);
+          }
+        }
+        const foot=[-.413,-.216*Math.tan(lean)+.004,-.216];
+        rod([-.31,.315,-.033],foot,.006,alloy);
+        oval(foot,[.019,.006,.01],rubber);
+        rod([.39,.702,0],[.38,.729,0],.026,steel);
+        rod(head,[.32,.90,0],.015,steel);
+        rod([.339,.835,0],[.333,.855,0],.023,dark);
+        rod([.32,.90,0],[.421,.933,0],.016,steel);
+        rod([.421,.933,-.164],[.421,.933,.164],.013,steel);
+        for(const s of [-1,1]){
+          if(giant){
+            tube([[.421,.933,.16*s],[.43,.933,.19*s],[.49,.93,.205*s],[.537,.916,.205*s],[.552,.867,.205*s],[.518,.816,.205*s],[.411,.786,.205*s]],.016,rubber);
+            tube([[.5,.929,.205*s],[.55,.949,.205*s],[.569,.981,.205*s]],.019,grip);
+            tube([[.559,.949,.21*s],[.577,.91,.21*s],[.557,.838,.21*s]],.006,alloy);
+          }else{
+            tube([[.421,.933,.162*s],[.424,.933,.203*s],[.47,.944,.214*s],[.527,.979,.214*s],[.596,.997,.214*s]],.016,rubber);
+            rod([.417,.925,.15*s],[.476,.889,.184*s],.005,steel);
+          }
+        }
+        if(giant){
+          tube([[.568,.979,-.205],[.46,1.009,-.105],[.28,.878,-.055],[.39,.7,0]],.0028,red);
+          rod([-.266,.678,0],[-.385,.698,0],.005,dark);
+          for(const cx of [front,rear]){
+            const base=cx>0?.39:-.385;
+            tube([[base,.646,-.036],[base,.7,0],[base,.646,.036]],.008,dark);
+          }
+        }
+      }else{
+        // Step-through delivery trike with tall swept bars, rear axle and welded mesh box.
+        rod([.416,.529,0],head,.023,teal);
+        tube([crank,[.131,.311,0],[.274,.437,0],[.4,.579,0]],.026,teal);
+        tube([[-.142,.445,0],[.062,.442,0],[.213,.456,0],[.277,.447,0]],.011,teal);
+        rod(crank,post,.018,teal);
+        rod([.151,.325,-.001],[.405,.574,-.001],.025,teal);
+        decal([.38,.55,0],[.183,.357,0],.0264,'VELOCE','#ffffff');
+        for(const s of [-1,1]){
+          tube([[front,R,.047*s],[.53,.32,.04*s],[.433,.5,.038*s],[.414,.54,.018*s]],.015,teal);
+          rod([-.071,.285,.026*s],[rear,R,.212*s],.016,teal);
+          rod([-.19,.551,.012*s],[rear,R,.19*s],.014,teal);
+          rod([-.225,.593,0],[-.405,.727,.24*s],.01,teal);
+          tube([[.338,.754,0],[.337,.779,.087*s],[.35,1.006,.212*s],[.323,1.062,.235*s],[.233,1.061,.264*s]],.014,alloy);
+          rod([.286,1.062,.251*s],[.133,1.061,.306*s],.017,grip);
+          tube([[.278,1.057,.249*s],[.272,1.026,.308*s],[.176,1.022,.341*s]],.006,steel);
+          tube([[.272,1.038,.254*s],[.414,.928,.132*s],[.374,.715,.06*s],[.44,.514,.035*s]],.003,rubber);
+        }
+        rod([.361,.647,0],[.338,.755,0],.017,rust);
+        rod([.351,.678,0],[.346,.705,0],.021,steel);
+        oval([.297,1.082,-.251],[.029,.021,.029],0xfa64ac);
+        rod([.297,1.055,-.251],[.297,1.066,-.251],.028,dark);
+        const a=-1.034,b=-.346,w=.274,lo=.336,hi=.743;
+        box([-.69,lo,0],[b-a,.021,.558],teal);
+        for(const s of [-1,1]){
+          for(const x of [a,b]){
+            rod([x,lo,w*s],[x,hi,w*s],.013,teal);
+            rod([x,hi-.047,w*s],[x,hi-.024,w*s],.0133,rust);
+          }
+          for(let j=0;j<=16;j++){
+            const x=a+(b-a)*j/16;
+            rod([x,lo,s*w],[x,hi,s*w],.0026,teal);
+          }
+          for(let j=0;j<=12;j++){
+            const t=w*(j/6-1),x=s===1?a:b;
+            rod([x,lo,t],[x,hi,t],.0026,teal);
+          }
+          for(let j=0;j<=9;j++){
+            const y=lo+(hi-lo)*j/9,r=j===0||j===9?.009:.0026,x=s===1?a:b;
+            rod([a,y,s*w],[b,y,s*w],r,teal);
+            rod([x,y,-w],[x,y,w],r,teal);
+          }
+          const guard=new T.TorusGeometry(.278,.019,8,30,2.63);
+          guard.scale(1,1,1.92).rotateZ(.25);part(guard,rust,[rear,R,s*.337]);
+          rod([rear,R,s*.332],[rear-.251,R+.089,s*.33],.0055,alloy);
+        }
+        for(let k=0;k<42;k++){
+          const t=k*.381966%1;
+          box([a+.022+t*.641,lo+.011,.231*Math.sin(27*k)],[.014+.041*t,.001,.003],k%2?rust:alloy);
+        }
+        for(let k=0;k<9;k++)rod([a+.036+k*.071,hi,-w],[a+.048+k*.071,hi,-w],.0094,rust);
+        tube([[-.21,.614,-.013],[-.276,.638,-.068],[-.364,.7,-.071],[-.351,.767,-.045]],.022,grip);
+      }
+      // Seat clamp and rails, narrow racing saddle or wide sprung trike seat.
+      const seat=cargo?.838:giant?.932:.957;
+      const top=cargo?[-.274,seat-.045,0]:[-.259,seat-.04,0];
+      rod(post,top,.013,cargo?rust:steel);
+      rod(post,V(...post).lerp(V(...top),.1).toArray(),.021,alloy);
+      for(const s of [-1,1])tube([[top[0]-.078,seat-.023,s*.041],[top[0],seat-.045,s*.019],[top[0]+.094,seat-.016,s*.014]],.004,steel);
+      oval([top[0]-.031,seat,0],[.105,cargo?.045:.025,cargo?.112:.071],rubber);
+      oval([top[0]+.048,seat-.004,0],[.104,cargo?.031:.017,cargo?.061:.031],rubber);
+      if(kind==='wine'){
+        rod([-.25,.877,0],[-.246,.86,0],.02,grip);
+        oval([-.271,.867,0],[.015,.014,.018],red);
+      }
+      const drive=cargo?.087:.098;
+      rod([crank[0],crank[1],-.058],[crank[0],crank[1],.052],.026,alloy);
+      hoop([-.071,.285,-.054],drive,.008,cargo?dark:steel);
+      hoop([-.071,.285,-.054],drive-.017,.004,alloy);
+      for(let i=0;i<5;i++){
+        const a=i*tau/5;
+        rod([-.071,.285,-.055],[-.071+drive*Math.sin(a),.285+drive*Math.cos(a),-.055],.009,alloy);
+      }
+      hoop([rear,R,-.054],.036,.006,dark);
+      for(const s of [-1,1]){
+        rod([rear,R+.036*s,-.054],[-.071,.285+drive*s,-.054],.0044,dark);
+        const pedal=[-.071+.121*s,.285-.107*s,s*.076];
+        rod([-.071,.285,s*.063],pedal,.014,cargo?dark:steel,.011);
+        rod(pedal,[pedal[0],pedal[1],s*.154],.007,steel);
+        for(const side of [-1,1]){
+          box([pedal[0]+side*.031,pedal[1],s*.119],[.012,.022,.094],rubber);
+          box([pedal[0],pedal[1],s*.119+side*.041],[.068,.022,.012],rubber);
+        }
+      }
+      for(const [color,b] of batches){
+        const g=new T.BufferGeometry();
+        g.setAttribute('position',new T.Float32BufferAttribute(b.p,3));
+        g.setAttribute('normal',new T.Float32BufferAttribute(b.n,3));g.setIndex(b.i);
+        const silver=color===steel||color===alloy,enamel=[white,red,wine,teal].includes(color);
+        if(!materials.has(color))materials.set(color,new T.MeshStandardMaterial({
+          color,roughness:silver?.28:enamel?.31:.71,metalness:silver?.77:enamel?.23:.06
+        }));
+        bike.add(new T.Mesh(g,materials.get(color)));
+      }
     }
   }
-  marketBike();
+  parkCycles();
+
 
   // The corridor wall behind the photographer, including its attached fittings.
   const oppositeWall=geometry.children.filter(o=>o.visible&&/^(Market passage opposite masonry|Worn corridor kickboard|Wall mounted corridor rail|Short rail wall bracket|Recessed passage masonry|Market service door|Service door (?:top trim|edge|handle)|Market passage ceiling return|Market reveal return|Market recess under soffit)/.test(o.name));
