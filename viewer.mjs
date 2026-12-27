@@ -1,3 +1,19 @@
+// Warm wrapped diffuse transmission approximates shallow skin scattering.
+const skinTransmission={value:0};
+function softenSkin(m){
+  const compile=m.onBeforeCompile,key=m.customProgramCacheKey();
+  m.customProgramCacheKey=()=>key+'-skin70';
+  m.onBeforeCompile=function(shader,renderer){
+    compile.call(this,shader,renderer);
+    shader.uniforms.skinAmount=skinTransmission;
+    shader.fragmentShader='uniform float skinAmount;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+      vec3 warm=vec3(1.,.38,.20)*diffuseColor.rgb;
+      float edge=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+      float back=clamp(dot(-normal,mat3(viewMatrix)*normalize(vec3(-.25,.88,-.41)))+.32,0.,1.);
+      outgoingLight+=skinAmount*warm*(.028+.19*back)*(.45+edge*edge);
+      #include <opaque_fragment>`);
+  };
+}
 function faceFinish(m) {
   // The source scan includes highlights from the old frames. Sample the adjacent
   // cheek at the rim so highlights now come from the independent lens assembly.
@@ -142,8 +158,17 @@ async function model(raw) {
       envMapIntensity: .60,
     });
     m.name = mat.name ?? '';
+    // Keep chipped plaster visible without turning the broad ceiling into soot.
+    if(m.name==='Old painted concrete'){
+      m.onBeforeCompile=shader=>{
+        shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+          #include <map_fragment>
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.43,.41,.38),.58);`);
+      };
+    }
     if(m.name.includes('restored face'))faceFinish(m);
     if(mat.extras?.fit!=null)fitPortrait(m,textures[mat.extras.fit],Number(m.name.slice(0,2))-1);
+    if(/face and hands|restored face/i.test(m.name)||mat.extras?.fit!=null)softenSkin(m);
     return m;
   });
   const attribs = {POSITION: 'position', NORMAL: 'normal', TEXCOORD_0: 'uv', TEXCOORD_1: 'uv1', COLOR_0: 'color', _SLEEVE:'sleeve'};
@@ -177,11 +202,12 @@ async function model(raw) {
 }
 
 const pos = (x, y, z) => new T.Vector3(x, z, -y);
+const cycleOffset=.51;
 const parkedCycles=[
   {kind:'giant',x:-2.79,z:2.556,lean:.064},
   {kind:'wine',x:-4.64,z:2.595,lean:.041},
   {kind:'cargo',x:-6.77,z:2.431,lean:0}
-];
+].map(bike=>({...bike,x:bike.x+cycleOffset}));
 const views = {
   bike:innerWidth<innerHeight
     ?[pos(-1.47,-.60,1.48),pos(-3.55,-2.52,.38),'左邊欄杆 · 三部車',68]
@@ -246,9 +272,56 @@ const views = {
   roof: [pos(.32,-.50,1.55), pos(.01,1.41,2.79), '天花走線同吊燈', 64],
   hose: [pos(0.78,2.675,1.765), pos(1.5,2.735,1.885), '切肉機旁嘅藍喉同掛線', 52],
 };
+for(const name of ['bike','giant','wine','cargo','delivery','profileTrike']){
+  for(const point of views[name].slice(0,2))point.x+=cycleOffset;
+}
 // Coordinates in metres from the centre of the entrance, positive Y into the stall.
 // Keys and integer mm/degrees form the portable FM1-23 layout format.
-const doors={lift:0,hold:0,swing:0,velocity:0,sign:1};
+const doors={lift:0,hold:0};
+// West double-action door. A leaf is a finite segment hinged at the jamb.
+// Tangents from each hinge to the walker's collision disc bound its rotation.
+const gate={x:-8.079,z:1.74,span:.818,length:.813,radius:.23,limit:Math.PI/2};
+const leaves=[-1,1].map(side=>({side,angle:0,speed:0}));
+function leafClearance(leaf,x,z,r=gate.radius){
+  const u=x-gate.x,v=gate.span+leaf.side*(z-gate.z);
+  const along=Math.max(0,Math.min(gate.length,u*Math.sin(leaf.angle)+v*Math.cos(leaf.angle)));
+  return Math.hypot(u-along*Math.sin(leaf.angle),v-along*Math.cos(leaf.angle))-r;
+}
+function hingeRange(leaf,bodies){
+  let low=-gate.limit,high=gate.limit;
+  for(const {x,z} of bodies){
+    const u=x-gate.x,v=gate.span+leaf.side*(z-gate.z);
+    const d=Math.hypot(u,v),r=gate.radius,l=gate.length;
+    if(d>=l+r||v<=-r)continue;
+    if(d<=r)return null;
+    // Once the body rounds the free edge, contact moves from face to tip.
+    const half=d*d<=l*l+r*r?Math.asin(r/d):Math.acos(Math.min(1,(d*d+l*l-r*r)/(2*d*l)));
+    const bearing=Math.atan2(u,v);
+    if(leaf.angle<bearing)high=Math.min(high,bearing-half);
+    else low=Math.max(low,bearing+half);
+  }
+  return low<=high?[low,high]:null;
+}
+function gateContact(bodies,dt){
+  let changed=false;
+  for(const leaf of leaves){
+    const range=hingeRange(leaf,bodies);
+    if(!range)continue;
+    const [min,max]=range;
+    const before=leaf.angle;
+    // A damped closer acts only toward rest. No motor or proximity trigger.
+    const k=5.6,decay=Math.exp(-k*dt),v=leaf.speed+k*before;
+    const next=(before+v*dt)*decay;
+    leaf.angle=Math.min(max,Math.max(min,next));
+    leaf.speed=leaf.angle===next?(leaf.speed-k*v*dt)*decay:0;
+    if(Math.abs(leaf.angle)+Math.abs(leaf.speed)<.0002&&min<=0&&max>=0){
+      leaf.angle=0;leaf.speed=0;
+    }
+    changed=changed||before!==leaf.angle;
+  }
+  return changed;
+}
+// End west door physics
 const definitions = {
   chair:['白色辦公椅',1.672,0.416,.58,.58,41.83],
   stool:['木凳連水樽',1.464,0.912,.348,.348],
@@ -601,7 +674,7 @@ function rigActor(source,index){
     const strands=index===3&&o.parent.name.includes('Hair under cap');
     const material=strands?flowingTips(o.material,sway):cloth?garment(o.material,bag,shirt):o.material;
     const mesh=new T.SkinnedMesh(geo,material);mesh.bind(skeleton,new T.Matrix4());
-    mesh.frustumCulled=false;visual.add(mesh);
+    mesh.castShadow=true;mesh.frustumCulled=false;visual.add(mesh);
   });
   const canvas=document.createElement('canvas');canvas.width=128;canvas.height=128;
   const ctx=canvas.getContext('2d'),fade=ctx.createRadialGradient(64,64,4,64,64,64);
@@ -966,7 +1039,7 @@ function distanceTo(p,x,y) {
   if(['chair','stool','tree'].includes(p.id))return Math.hypot(a,b)-p.w/2;
   return Math.hypot(Math.max(Math.abs(a)-p.w/2,0),Math.max(Math.abs(b)-p.h/2,0));
 }
-function canWalk(x,z,filming=false){
+function canWalk(x,z,filming=false,push=false){
   if(filming&&z>=2.53&&z<=7.5&&x>=-3.9&&x<=3.7)return true;
   const y=-z;
   if(!filming && z>2 && parkedCycles.some(({x:cx,z:cz,kind})=>{
@@ -976,9 +1049,10 @@ function canWalk(x,z,filming=false){
     return Math.abs(x-cx)<(kind==='cargo' ? 1.19 : .98) && z>cz-clearance;
   }))return false;
   if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.44)return false;
+  if(!push&&Math.abs(x-gate.x)<1.06&&leaves.some(l=>leafClearance(l,x,z)<-.0001))return false;
   if(x < -7.70){
     if(x < -8.34)return x>-11.974 && Math.abs(y+1.74)<1.825;
-    return Math.abs(y+1.74)<.63 && (Math.abs(x+8.079)>.19 || Math.abs(doors.swing)>.81);
+    return Math.abs(z-gate.z)<.565;
   }
   if(x>4.51){
     if(x>5.24)return x<6.68 && Math.abs(y+1.745)<.697;
@@ -1173,7 +1247,7 @@ async function main() {
 
   const scene = new T.Scene();
   scene.background = new T.Color('#151715');
-  scene.add(new T.HemisphereLight('#e2ecfb','#8c7861', .78));
+  scene.add(new T.HemisphereLight('#e2ecfb','#b1a592', .94));
   const area = new T.Scene();
   area.background = new T.Color(.15,.16,.17);
   for (const [p, s, gain] of [[pos(0,1.4,3),[2.1,.11,.17],4],[pos(0,-1,2.8),[2.4,.2,.5],2.5]]) {
@@ -1277,13 +1351,53 @@ async function main() {
         seed=(Math.imul(seed,1664525)+1013904223)>>>0;
         return seed/4294967296;
       }
+      // Tangent normals + packed occlusion/roughness. Keep print ink flat and
+      // vary the grain of fibre and enamel independently from the artwork.
+      function surfaceDetail(mat){
+        const src=mat.map.image,paper=src.width===640,deck=src.width===768;
+        const n=256,mask=document.createElement('canvas');
+        mask.width=mask.height=n;
+        const p=mask.getContext('2d');
+        p.drawImage(src,0,0,n,n);
+        const base=p.getImageData(0,0,n,n).data,relief=new Float32Array(n*n);
+        const normal=p.createImageData(n,n),orm=p.createImageData(n,n);
+        let state=0x41099;
+        for(let y=0,k=0;y<n;y++)for(let x=0;x<n;x++,k++){
+          state=(Math.imul(state,1664525)+1013904223)>>>0;
+          const grain=state/4294967296-.5,i=k*4;
+          const wear=paper?0:Math.min(1,Math.max(0,1-(base[i+1]-base[i])/125));
+          const edge=Math.min(x,y,255-x,255-y);
+          const seam=deck?Math.exp(-edge*.24):paper?Math.exp(-edge*.44):0;
+          relief[k]=paper?.055*Math.sin(x*.7854)+grain*.084:grain*.10-wear*.29;
+          orm.data[i]=255-48*seam-23*wear;
+          orm.data[i+1]=paper?234+grain*36:163+65*wear+grain*50;
+          orm.data[i+2]=orm.data[i+3]=255;
+        }
+        for(let y=0,k=0;y<n;y++)for(let x=0;x<n;x++,k++){
+          const a=relief[y*n+((x+255)&255)]-relief[y*n+((x+1)&255)];
+          const b=relief[((y+1)&255)*n+x]-relief[((y+255)&255)*n+x];
+          const gain=127/Math.hypot(a,b,1);
+          normal.data.set([128+a*gain,128+b*gain,128+gain,255],k*4);
+        }
+        function dataTexture(im){
+          const c=document.createElement('canvas');c.width=c.height=n;
+          c.getContext('2d').putImageData(im,0,0);
+          const tex=new T.CanvasTexture(c);
+          tex.wrapS=tex.wrapT=mat.map.wrapS;return tex;
+        }
+        mat.normalMap=dataTexture(normal);
+        mat.aoMap=mat.roughnessMap=mat.metalnessMap=dataTexture(orm);
+        mat.roughness=paper?.98:deck?.93:.84;
+        return mat;
+      }
       function printSurface(width,height,draw,roughness=.9){
         const c=document.createElement('canvas');
         c.width=width;c.height=height;
         draw(c.getContext('2d'),width,height);
         const map=new T.CanvasTexture(c);
         map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
-        return new T.MeshStandardMaterial({map,roughness});
+        const mat=new T.MeshStandardMaterial({map,roughness});
+        return cargo&&[640,768].includes(width)?surfaceDetail(mat):mat;
       }
       function panel(at,width,height,mat,yaw=0,pitch=0){
         const m=new T.Mesh(new T.PlaneGeometry(width,height),mat);
@@ -1320,7 +1434,7 @@ async function main() {
           wear(p,w,h,color===teal?86:140);
         },.55);
         f.map.wrapS=f.map.wrapT=T.RepeatWrapping;f.metalness=.22;
-        return f;
+        return surfaceDetail(f);
       }
       function wheel(cx,cz,R,rear){
         const center=[cx,R,cz],t=cargo?.024:.0135,deep=!giant&&rear&&!cargo;
@@ -3194,23 +3308,35 @@ async function main() {
       const label=l===1?(inside?'𨋢門已開 · 行出去':'𨋢門已開 · 行入去'):doors.hold>0?'開門中…':actionLabel(actionsHere().indexOf('lift'),'lift')+(inside?'開門':'撳𨋢');
       if(liftAction.textContent!==label)liftAction.textContent=label;
     }
-    const u=x+8.079;
-    const nearGate=Math.abs(z-1.74)<.82&&Math.abs(u)<.94&&!overview;
-    if(nearGate&&Math.abs(doors.swing)<.025)doors.sign=u>=0?1:-1;
-    const wanted=nearGate?doors.sign*1.52:0;
-    if(Math.abs(wanted-doors.swing)+Math.abs(doors.velocity)>.0001){
-      const k=nearGate?165:30,d=nearGate?23:8.6;
-      doors.velocity+=(k*(wanted-doors.swing)-d*doors.velocity)*dt;
-      doors.swing+=doors.velocity*dt;
-      for(const {o,s,x,z,q} of swinging){
-        const a=doors.swing*s,px=-8.079,pz=1.74-s*.818;
-        o.position.x=px+(x-px)*Math.cos(a)+(z-pz)*Math.sin(a);
-        o.position.z=pz-(x-px)*Math.sin(a)+(z-pz)*Math.cos(a);
-        o.quaternion.copy(q).premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),a));
-      }
-      dirty=true;
-    }
   }
+  function gateBodies(skip=null){
+    const bodies=[];
+    if(!overview&&!player&&(!studioOn||live)&&skip!==camera&&Math.abs(camera.position.x-gate.x)<1.06)bodies.push(camera.position);
+    for(const p of cast){
+      if(p===skip||p.rig?.visual.visible===false)continue;
+      const at=p.rig?.visual.position||{x:p.x,z:-p.y};
+      if(Math.abs(at.x-gate.x)<1.06)bodies.push(at);
+    }
+    return bodies;
+  }
+  function pushStep(who,x,z,filming=false){
+    if(!canWalk(x,z,filming,true))return false;
+    if(Math.abs(x-gate.x)>1.06)return true;
+    const bodies=gateBodies(who);
+    bodies.push({x,z});
+    return leaves.every(leaf=>hingeRange(leaf,bodies));
+  }
+  function updateGate(dt){
+    if(!gateContact(gateBodies(),dt))return;
+    for(const {o,s,x,z,q} of swinging){
+      const a=leaves[s>0?1:0].angle*s,px=gate.x,pz=gate.z-s*gate.span;
+      o.position.x=px+(x-px)*Math.cos(a)+(z-pz)*Math.sin(a);
+      o.position.z=pz-(x-px)*Math.sin(a)+(z-pz)*Math.cos(a);
+      o.quaternion.copy(q).premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),a));
+    }
+    dirty=true;
+  }
+
   const studio=$('studio'), film=$('film'), rig=$('rig'), camMessage=$('camTip'), alt=$('alt'), saveClip=$('saveClip');
   const cineCam=new T.PerspectiveCamera(46,16/9,.012,40);
   const pinLayer=new T.Group();scene.add(pinLayer);
@@ -4533,17 +4659,141 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     });
     return hit?.distance||5;
   }
+  // FM1 high-quality rendering. Keep the normal path free of extra render passes.
+  let filmLook=false,daylight,sky,shadowKey,dust,mirrorRT;
+  const baseEnvironment=scene.environment,baseBackground=scene.background;
+  const mirrorCam=new T.PerspectiveCamera(),floorLevel=-.249;
+  const quality=[$('filmWalk'),$('filmCam')],historyByCam=new WeakMap();
+  let qualityRevision=0,lastDust=0;
+  function createSky(){
+    // Procedural floating-point equirectangular radiance map. The two
+    // brightest lobes are the sun above the street and the shop softbox.
+    const w=512,h=256,data=new Uint16Array(w*h*4);
+    for(let j=0,i=0;j<h;j++){
+      const lat=(j/h-.5)*Math.PI,y=Math.sin(lat),r=Math.cos(lat);
+      for(let x=0;x<w;x++){
+        const phi=(x/w-.5)*Math.PI*2,a=r*Math.cos(phi),z=r*Math.sin(phi);
+        const sun=Math.pow(Math.max(0,a*.36+y*.8-z*.48),560);
+        const haze=Math.exp(-Math.abs(y)*3),skyward=Math.max(0,y);
+        const light=22*sun+(y>.85&&Math.abs(z)<.042&&Math.abs(a)<.49?3.6:0);
+        const rgb=[.095+.27*haze+.14*skyward+light,.083+.31*haze+.25*skyward+.96*light,.067+.36*haze+.45*skyward+.87*light,1];
+        for(const chan of rgb)data[i++]=T.DataUtils.toHalfFloat(chan);
+      }
+    }
+    const tex=new T.DataTexture(data,w,h,T.RGBAFormat,T.HalfFloatType);
+    tex.mapping=T.EquirectangularReflectionMapping;tex.magFilter=tex.minFilter=T.LinearFilter;
+    tex.needsUpdate=true;
+    const gen=new T.PMREMGenerator(renderer);
+    daylight=gen.fromEquirectangular(tex);gen.dispose();sky=tex;
+  }
+  function prepareQuality(){
+    createSky();
+    shadowKey=new T.DirectionalLight(0xffefd9,.76);
+    shadowKey.position.set(-.5,8,-1.6);shadowKey.target.position.set(-2.5,0,.4);
+    Object.assign(shadowKey.shadow.camera,{left:-9,right:9,top:6,bottom:-6,near:.1,far:18});
+    shadowKey.shadow.camera.updateProjectionMatrix();
+    shadowKey.shadow.mapSize.setScalar(mobile||cpu?1024:2048);
+    shadowKey.shadow.bias=-.00028;shadowKey.shadow.normalBias=.009;
+    shadowKey.castShadow=true;scene.add(shadowKey,shadowKey.target);
+    renderer.shadowMap.type=T.PCFSoftShadowMap;
+    geometry.traverse(o=>{
+      if(!o.isMesh)return;
+      o.receiveShadow=/tile|floor|concrete|pavement|masonry/i.test(o.material.name);
+      if(/table|chair|stool|freezer|cabinet|rail|counter/i.test(o.parent.name)&&!o.material.transparent)o.castShadow=true;
+    });
+    for(const o of scene.children)if(o.name.startsWith('Market · '))o.traverse(m=>{
+      if(m.isMesh){m.castShadow=!m.material.transparent;m.receiveShadow=true}
+    });
+    const verts=[],count=mobile?80:200;
+    for(let i=0;i<count;i++)verts.push(14*Math.sin(i*31.83)-2,2.9*(i+.5)/count-.21,3.5*Math.cos(i*7.337)-.45);
+    const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(verts,3));
+    dust=new T.Points(g,new T.ShaderMaterial({
+      uniforms:{clock:{value:0}},transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      vertexShader:`uniform float clock;varying float glow;
+        void main(){
+          vec3 p=position+.085*vec3(sin(clock+position.x),sin(clock*.6+position.z),cos(clock*.5+position.x));
+          vec4 eye=modelViewMatrix*vec4(p,1.);
+          glow=smoothstep(.18,1.,-eye.z)*(1.-smoothstep(2.,6.,-eye.z));
+          gl_Position=projectionMatrix*eye;gl_PointSize=clamp(3./max(.2,-eye.z),1.,4.);
+        }`,
+      fragmentShader:`varying float glow;void main(){
+        gl_FragColor=vec4(1.,.91,.70,glow*.22*(1.-smoothstep(.05,.5,length(gl_PointCoord-.5))));
+      }`
+    }));
+    dust.raycast=()=>{};scene.add(dust);
+    mirrorRT=new T.WebGLRenderTarget(mobile?256:512,mobile?144:288);
+  }
+  function useQuality(on){
+    if(on&&!sky)prepareQuality();
+    filmLook=on;skinTransmission.value=Number(on);qualityRevision++;
+    scene.environment=on?daylight.texture:baseEnvironment;
+    scene.background=on?sky:baseBackground;
+    renderer.shadowMap.enabled=on;
+    if(shadowKey)shadowKey.visible=dust.visible=on;
+    for(const b of quality)b.setAttribute('aria-pressed',String(on));
+    if(!on&&focusRT)focusRT.setSize(1,1);
+    dirty=true;
+  }
+  for(const b of quality)b.onclick=()=>useQuality(!filmLook);
+  // Mirror the view across the corridor tiles. Mirror X in camera space
+  // too so winding stays unchanged. Clip geometry below the physical floor.
+  const flipX=new T.Matrix4().makeScale(-1,1,1);
+  const flipY=new T.Matrix4().makeScale(1,-1,1).setPosition(0,2*floorLevel,0);
+  function reflectFloor(cam){
+    mirrorCam.matrixAutoUpdate=false;
+    mirrorCam.matrix.multiplyMatrices(flipY,cam.matrixWorld).multiply(flipX);
+    mirrorCam.matrix.decompose(mirrorCam.position,mirrorCam.quaternion,mirrorCam.scale);
+    mirrorCam.updateMatrixWorld(true);
+    mirrorCam.projectionMatrix.copy(cam.projectionMatrix);
+    const clip=new T.Plane(new T.Vector3(0,1,0),-floorLevel-.004).applyMatrix4(mirrorCam.matrixWorldInverse);
+    const p=new T.Vector4(...clip.normal.toArray(),clip.constant),e=mirrorCam.projectionMatrix.elements;
+    const q=new T.Vector4((Math.sign(p.x)+e[8])/e[0],(Math.sign(p.y)+e[9])/e[5],-1,(1+e[10])/e[14]);
+    if(p.dot(q)<=.0001)return false;
+    p.multiplyScalar(2/p.dot(q));e[2]=p.x;e[6]=p.y;e[10]=p.z+1;e[14]=p.w;
+    mirrorCam.projectionMatrixInverse.copy(mirrorCam.projectionMatrix).invert();
+    const update=renderer.shadowMap.autoUpdate;
+    try{
+      renderer.shadowMap.autoUpdate=false;
+      renderer.setRenderTarget(mirrorRT);renderer.render(scene,mirrorCam);
+    }finally{renderer.shadowMap.autoUpdate=update}
+    return true;
+  }
+  function updateQuality(cam,u,w,h){
+    u.fx.value=filmLook?1:0;
+    if(!filmLook)return;
+    const now=performance.now(),active=(displayedLight||lighting).main;
+    cam.updateMatrixWorld();
+    const view=new T.Matrix4().multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+    const prev=historyByCam.get(cam),elapsed=now-(prev?.now||0);
+    const continuous=prev&&prev.rev===qualityRevision&&elapsed<170&&prev.pos.distanceTo(cam.position)<.5&&
+      cam.quaternion.angleTo(prev.rot)<.32&&Math.abs(prev.fov-cam.fov)<4;
+    u.invView.value.copy(view).invert();u.eye.value.copy(cam.position);
+    u.lastView.value.copy(continuous?prev.view:view);
+    u.shutter.value=continuous?Math.min(.6,12/Math.max(1,elapsed)):0;
+    u.lightLevel.value=active?1:.24;
+    u.pixel.value.set(1/w,1/h);
+    if(u.shutter.value>0&&(prev.pos.distanceToSquared(cam.position)>.000001||cam.quaternion.angleTo(prev.rot)>.0001)){
+      // Resolve the last moving frame when input stops on a demand-rendered view.
+      requestAnimationFrame(()=>{if(filmLook&&!reelBusy)dirty=true});
+    }
+    historyByCam.set(cam,{now,view,pos:cam.position.clone(),rot:cam.quaternion.clone(),rev:qualityRevision,fov:cam.fov});
+    u.mirrorTex.value=mirrorRT.texture;
+    u.mirrorOn.value=cam.position.y>floorLevel+.015&&cam.position.z>-.6&&reflectFloor(cam)?1:0;
+  }
+
   let focusRT=null,focusQuad=null;
   const flatCam=new T.OrthographicCamera(-1,1,1,-1,0,1),post=new T.Scene();
   function renderFocused(cam,distance){
-    if(!distance||!renderer.capabilities.isWebGL2){renderer.render(scene,cam);return}
+    if((!filmLook&&!distance)||!renderer.capabilities.isWebGL2){renderer.render(scene,cam);return}
     const viewport=renderer.getViewport(new T.Vector4()),scale=renderer.getPixelRatio();
     const w=Math.max(1,Math.round(viewport.z*scale)),h=Math.max(1,Math.round(viewport.w*scale));
     if(!focusRT){
       focusRT=new T.WebGLRenderTarget(w,h,{type:ctx.getExtension('EXT_color_buffer_float')?T.HalfFloatType:T.UnsignedByteType});
       focusRT.depthTexture=new T.DepthTexture(w,h,T.UnsignedIntType);
       const mat=new T.ShaderMaterial({
-        uniforms:{img:{value:focusRT.texture},depthTex:{value:focusRT.depthTexture},lens:{value:new T.Vector4()},px:{value:new T.Vector2()}},
+        uniforms:{fx:{value:0},pixel:{value:new T.Vector2()},eye:{value:new T.Vector3()},
+          invView:{value:new T.Matrix4()},lastView:{value:new T.Matrix4()},lightLevel:{value:1},
+          mirrorTex:{value:null},mirrorOn:{value:0},shutter:{value:0},img:{value:focusRT.texture},depthTex:{value:focusRT.depthTexture},lens:{value:new T.Vector4()},px:{value:new T.Vector2()}},
         vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
         fragmentShader:`
           varying vec2 v;
@@ -4554,6 +4804,88 @@ function mountActorVisibility({trigger, panel, actors, change}) {
             float d=texture2D(depthTex,q).x;
             return lens.x*lens.y/(lens.y-d*(lens.y-lens.x));
           }
+          uniform float fx,shutter,mirrorOn,lightLevel;
+          uniform vec2 pixel;
+          uniform mat4 invView,lastView;
+          uniform vec3 eye;
+          uniform sampler2D mirrorTex;
+          vec3 develop(vec3 color,float z){
+            float raw=texture2D(depthTex,v).r;
+            vec4 world=invView*vec4(v*2.-1.,raw*2.-1.,1.);
+            vec3 at=world.xyz/world.w;
+            // Blend across high-contrast edges only, to soften thin spokes
+            // without blurring the printed lettering on the cartons.
+            if(lens.w==0.){
+              vec3 lt=texture2D(img,v-vec2(pixel.x,0.)).rgb;
+              vec3 rt=texture2D(img,v+vec2(pixel.x,0.)).rgb;
+              vec3 up=texture2D(img,v+vec2(0.,pixel.y)).rgb;
+              vec3 dn=texture2D(img,v-vec2(0.,pixel.y)).rgb;
+              vec3 lum=vec3(.2126,.7152,.0722);
+              vec2 grad=vec2(dot(rt-lt,lum),dot(up-dn,lum));
+              float strength=length(grad);
+              if(strength>.085){
+                vec2 tangent=vec2(-grad.y,grad.x)*(.86/strength)*pixel;
+                vec3 blend=(texture2D(img,v-tangent).rgb+texture2D(img,v+tangent).rgb)*.5;
+                color=mix(color,blend,.54*smoothstep(.085,.35,strength));
+              }
+            }
+            // Low-gloss planar reflection, only at the corridor floor height.
+            if(mirrorOn>.5&&abs(at.y+.249)<.0025&&at.z>.024&&at.z<2.94&&abs(at.x)<8.21){
+              vec2 m=vec2(1.-v.x,v.y);
+              float grazing=1.-abs(normalize(eye-at).y);
+              vec2 span=vec2(.0018,.0045);
+              vec3 refl=texture2D(mirrorTex,m).rgb;
+              refl+=texture2D(mirrorTex,m+span).rgb+texture2D(mirrorTex,m-span).rgb;
+              refl+=texture2D(mirrorTex,m+vec2(span.x,-span.y)).rgb+texture2D(mirrorTex,m+vec2(-span.x,span.y)).rgb;
+              color=mix(color,refl*.2,.046+.16*grazing*grazing);
+            }
+            if(raw<.99999){
+              // Short depth-aware ambient occlusion kernel.
+              float shade=0.;
+              vec2 axis=vec2(1.,0.);
+              for(int i=0;i<8;i++){
+                axis=mat2(-.73737,.67549,-.67549,-.73737)*axis;
+                float s=z-metric(v+axis*pixel*clamp((3.+float(i)*1.7)/z,1.,20.));
+                shade+=smoothstep(.003,.043,s)*(1.-smoothstep(.06,.20,s));
+              }
+              color*=1.-.025*shade;
+            }
+            if(shutter>0.){
+              vec4 last=lastView*vec4(at,1.);
+              vec2 delta=(last.xy/max(last.w,.01)*.5+.5-v)*shutter;
+              float pixels=length(delta/pixel);
+              if(pixels>.65){
+                delta*=min(1.,13./pixels);
+                float weight=2.;vec3 sum=color*weight;
+                for(int i=1;i<=5;i++){
+                  vec2 tap=v+delta*(float(i)/5.);
+                  float a=1.-smoothstep(.04,.24,abs(metric(tap)-z)/z);
+                  sum+=texture2D(img,tap).rgb*a;weight+=a;
+                }
+                color=sum/weight;
+              }
+            }
+            // Integrate scattering through the two pools of overhead light.
+            vec3 ray=at-eye;
+            float span=min(9.,length(ray)),mist=0.;
+            vec3 stepRay=normalize(ray)*span/12.;
+            float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00583))));
+            for(int i=0;i<12;i++){
+              vec3 p=eye+(float(i)+jitter)*stepRay;
+              float d=2.8-p.y;
+              vec2 offset=p.xz-vec2(-5.99,1.43);
+              float radius=.21+.26*max(0.,d);
+              float beam=1.-smoothstep(.0,radius,length(offset));
+              beam+=1.-smoothstep(.0,radius,length(p.xz-vec2(0.,1.38)));
+              mist+=beam*smoothstep(0.,.27,d)/(1.+d*d*.6);
+            }
+            color+=vec3(.88,.93,1.)*(mist*span*.005)*lightLevel;
+            // Gentle split tone in linear light before ACES and output conversion.
+            float l=dot(color,vec3(.2126,.7152,.0722));
+            color=mix(vec3(l),color,1.045)*mix(vec3(.955,1.,1.049),vec3(1.056,1.008,.968),smoothstep(.04,1.25,l));
+            return color*(1.-.07*dot(v-.5,v-.5))+.019*exp(-4.*l)*lightLevel;
+          }
+
           void main(){
             float z=metric(v);
             float radius=min(13.,abs(1./max(.15,z)-1./lens.z)*lens.w);
@@ -4569,7 +4901,9 @@ function mountActorVisibility({trigger, panel, actors, change}) {
                 c+=texture2D(img,uv).rgb*weight;total+=weight;
               }
             }
-            gl_FragColor=vec4(c/total,1.);
+            c/=total;
+            if(fx>.5)c=develop(c,z);
+            gl_FragColor=vec4(c,1.);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }`,depthWrite:false,depthTest:false
@@ -4578,9 +4912,16 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     }
     focusRT.setSize(w,h);
     const u=focusQuad.material.uniforms;
-    u.lens.value.set(cam.near,cam.far,distance,Math.min(45,5.7/Math.tan(cam.fov*Math.PI/360))*2.8/(cam.userData.aperture||2.8));
+    u.lens.value.set(cam.near,cam.far,distance||1,Number(!!distance)*Math.min(45,5.7/Math.tan(cam.fov*Math.PI/360))*2.8/(cam.userData.aperture||2.8));
     u.px.value.set(h/(720*w),1/720);
-    try{renderer.setRenderTarget(focusRT);renderer.render(scene,cam)}
+    try{
+      if(filmLook){
+        shadowKey.intensity=(displayedLight||lighting).main?.76:.18;
+        dust.material.uniforms.clock.value=performance.now()*.00048;
+      }
+      renderer.setRenderTarget(focusRT);renderer.render(scene,cam);
+      updateQuality(cam,u,w,h);
+    }
     finally{renderer.setRenderTarget(null);renderer.setViewport(viewport)}
     renderer.render(post,flatCam);
   }
@@ -5265,8 +5606,8 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       const step=h*v.speed,heading=rad(v.r);
       const x=v.x+Math.sin(heading)*step,y=v.y-Math.cos(heading)*step;
       const oldX=v.x,oldY=v.y;
-      if(step&&canWalk(x,-v.y))v.x=x;
-      if(step&&canWalk(v.x,-y))v.y=y;
+      if(step&&pushStep(p,x,-v.y))v.x=x;
+      if(step&&pushStep(p,v.x,-y))v.y=y;
       const distance=Math.hypot(v.x-oldX,v.y-oldY);
       if(step&&!distance)v.speed=0;
       const pivot=Math.abs(rad(turn))*.105;
@@ -5311,6 +5652,14 @@ function mountActorVisibility({trigger, panel, actors, change}) {
         if(z<0&&(x<catalog.west.x+.12||x>catalog.east.x-.12||-z>catalog.north.y-.12||
           (x<catalog.angleWall.x+.08&&-z>catalog.boardWall.y-.1))){
           dist=Math.max(.1,d-.08);break;
+        }
+      }
+    }
+    if(target.x-Math.abs(dx*dist)<-7.02){
+      for(let d=.04;d<=dist;d+=.035){
+        const x=target.x+dx*d,z=target.z+dz*d;
+        if((Math.abs(x-gate.x)<.113&&Math.abs(z-gate.z)>.75)||leaves.some(l=>leafClearance(l,x,z,.069)<0)){
+          dist=Math.max(.045,d-.04);break;
         }
       }
     }
@@ -5432,7 +5781,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   function applyLamps(value){
     displayedLight=value;const on=value.main;
     for(const l of shopLights)l.visible=on;
-    ceilingFill.intensity=on?.78:.16;
+    ceilingFill.intensity=on?.94:.16;
     scene.environmentIntensity=on?1:.16;
     for(const [mat,k,c] of lampMaterials){
       mat.emissiveIntensity=on?k:0;mat.color.copy(c).multiplyScalar(on?1:.36);
@@ -6349,6 +6698,7 @@ function enhanceStill({width:w,height:h,data}) {
       placeActor({...p,...v,panel:v.button?new T.Vector3().fromArray(v.button):null},v.stride%1,v.gait);posedActors.add(p);
       if(v.carry&&p.rig)studioBottle(p.rig,v);
     }
+    updateGate(0);
   }
   // Character takes use the playhead, never wrap back to IN. Intervals are
   // half-open, so the exact end of a take is free for the next one.
@@ -8394,8 +8744,8 @@ function enhanceStill({width:w,height:h,data}) {
       const speed = slowWalk?.38:onStep?(keys.has('shift')?1.08:.92):keys.has('shift')?2.35:1.09;
       move.clampLength(0,1).multiplyScalar(dt*speed);
       const {x,y,z} = camera.position;
-      if (canWalk(x+move.x,z,live)) camera.position.x += move.x;
-      if (canWalk(camera.position.x,z+move.z,live)) camera.position.z += move.z;
+      if (pushStep(camera,x+move.x,z,live)) camera.position.x += move.x;
+      if (pushStep(camera,camera.position.x,z+move.z,live)) camera.position.z += move.z;
       const heightStep = Number(keys.has('e'))-Number(keys.has(live?'q':'c'));
       const floor=streetLevel(camera.position.z);
       camera.position.y=T.MathUtils.clamp(y+floor-streetLevel(z)+dt*(keys.has("shift")?3:1.25)*heightStep,.055+floor,12+floor);
@@ -8410,6 +8760,7 @@ function enhanceStill({width:w,height:h,data}) {
     }
 
     stepCam(dt,now);treeTick(now);
+    updateGate(dt);
     if(strip.visible&&!reelBusy&&(!studioOn||chosenLight&&!playing)&&now-lastFx>70){
       lastFx=now;lightFx(playing?positionTime():now/1000);
       if((displayedLight||lighting).mode!=='solid')dirty=true;
@@ -8425,6 +8776,9 @@ function enhanceStill({width:w,height:h,data}) {
       }
     }
     if(dragItem?.pick.actor)carryVisual(now);
+    if(filmLook&&!cpu&&!mobile&&!document.hidden&&!overview&&!reelBusy&&now-lastDust>100){
+      lastDust=now;dirty=true;
+    }
     if (dirty&&!reelBusy) {
       if(!studioOn)cast[3].rig?.wind(now/1000);
       if(!quickPlan)renderMonitor();
@@ -8433,6 +8787,7 @@ function enhanceStill({width:w,height:h,data}) {
     }
     requestAnimationFrame(tick);
   }
+  if(new URLSearchParams(location.search).get('look')==='film')useQuality(true);
   renderMain();
   $('quickLook').hidden=true;
   status.hidden=true;
