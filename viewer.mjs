@@ -215,7 +215,8 @@ function showCycle(b,q){
   b.display=q;
   const {bike,shadow,wheels,crank,pedals,head}=b;
   const lean=q.lean||0,spin=-(q.d||0)/b.radius,pedal=-(q.d||0)/.53;
-  bike.position.set(q.x,b.height(lean),q.z);
+  bike.position.set(q.x,b.height(lean)+(q.lift||0),q.z);
+  shadow.scale.setScalar(1+1.1*(q.lift||0));
   bike.rotation.set(lean,q.a,0,'YXZ');
   shadow.position.set(q.x,-.245,q.z);shadow.rotation.y=q.a;
   for(const wheel of wheels){
@@ -223,7 +224,7 @@ function showCycle(b,q){
   }
   head.rotation.y=q.steer||0;
   if(b.stand){
-    const deployed=Math.abs(lean)<.001&&(!q.mode||q.mode==='off'&&q.mount<.15||q.mode==='on'&&q.mount<.15);
+    const deployed=!q.lift&&Math.abs(lean)<.001&&(!q.mode||q.mode==='off'&&q.mount<.15||q.mode==='on'&&q.mount<.15);
     b.stand.rotation.z=deployed?0:-1.42;
   }
   crank.rotation.z=pedal;
@@ -244,7 +245,7 @@ function restoreBikes(data){
 function sampleRide(a,b,t){
   if(!a||!b||a.kind!==b.kind)return a;
   const result={...a};
-  for(const key of ['x','z','a','d','lean','steer','mount','grip','speed']){
+  for(const key of ['x','z','a','d','lean','steer','mount','grip','speed','lift','bend','weight','first','second','toeA','toeB']){
     result[key]=T.MathUtils.lerp(a[key]||0,b[key]||0,t);
   }
   return result;
@@ -877,14 +878,28 @@ function rigActor(source,index){
       const phase=(q.d||0)/.53,lean=q.lean||0;
       const h=trike?.835:q.kind==='giant'?.932:.957;
       const angle=(trike?.27:.75)*mount+(.32+.12*Math.abs(lean)*10)*grip*(1-mount);
-      chest.rotation.set(angle,0,lean*mount);
+      chest.rotation.set(angle+.84*(q.bend||0)-.85*(q.lift||0),0,lean*mount-(q.weight||0));
+      pelvis.position.x+=q.weight||0;
       neck.rotation.x=-angle*.87+.10*grip;
       const swing=Math.sin(Math.PI*mount);
       const pedalY=.121*Math.sin(phase)+.107*Math.cos(phase);
       pelvis.position.y=T.MathUtils.lerp(pelvis.position.y,h+.067-.033*Math.pow(pedalY/.162,4),mount)+.09*swing;
+      const footSpan=Math.max(Math.abs(q.first||0),Math.abs(q.second||0));
+      const crouch=(q.bend||0)+.5*footSpan*footSpan/(.705*size)+.012*(q.lift||0);
+      pelvis.position.y-=crouch;
       pelvis.position.z+=.019*mount;
       for(const side of sides){
         const {s,hip,knee,ankle,shoulder}=side;
+        if(!mount&&(q.bend||q.lift||footSpan)){
+          const first=s===q.side;
+          const step=first?q.first:q.second;
+          const down=.705*size-crouch-(first?q.toeA:q.toeB);
+          const upper=.375*size,lower=.33*size;
+          const kneeAngle=Math.acos(T.MathUtils.clamp((step*step+down*down-upper*upper-lower*lower)/(2*upper*lower),-1,1));
+          const thigh=Math.atan2(step,down)+Math.atan2(lower*Math.sin(kneeAngle),upper+lower*Math.cos(kneeAngle));
+          hip.rotation.set(-thigh,0,-q.weight/Math.max(.4,down));
+          knee.rotation.x=kneeAngle;ankle.rotation.set(thigh-kneeAngle,0,-hip.rotation.z);
+        }
         if(mount>0){
           // Match the crank, with the ball of each foot on the platform.
           const pedalX=-.071-s*(.121*Math.cos(phase)-.107*Math.sin(phase));
@@ -1437,26 +1452,110 @@ async function main() {
   const easeRide=(t,l=0,h=1)=>T.MathUtils.smoothstep(t,l,h);
   const rideFacing=q=>90+T.MathUtils.radToDeg(q.a);
   const rideSide=q=>rideFacing(q)+90*q.side;
-  function clearCycle(q,rider){
-    const cargo=q.kind==='cargo';
-    // Swept footprint along the frame, with separate limits for the rear load.
-    for(let i=0;i<=10;i++){
-      const u=cargo?-1.11+i*.20:-.83+i*.166;
-      const w=cargo?(u<-.22?.414:.33):Math.abs(u-.43)<.2?.24:.16;
-      for(const side of [-1,1]){
-        const [x,z]=ridePos(q,u,w*side);
-        if(x< -7.98||x>4.36||z<.38||z>2.836||(x>3.76&&(z<.82||z>2.61)))return false;
-        for(const b of roadBikes.values()){
-          if(b.display.kind!==q.kind&&inBike(b.display,x,z,.022))return false;
-        }
-        for(const other of cast){
-          if(other!==rider&&other.rig?.visual.visible&&Math.hypot(other.rig.visual.position.x-x,other.rig.visual.position.z-z)<.22)return false;
-        }
-        if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.34)return false;
+  // Keep the front tyre narrow and test the full width of the bar and rear axle.
+  // Each interval is [rear, front, half width] in metres, measured along the bike.
+  const cycleBounds={
+    cargo:[[-1.13,-.27,.399],[-.27,.14,.16],[.14,.36,.353],[.36,.91,.065]],
+    road:[[-.845,.286,.145],[.286,.615,.225],[.615,.847,.057]]
+  };
+  function cycleBoxes(q){
+    const c=Math.cos(q.a),s=Math.sin(q.a);
+    return (q.kind==='cargo'?cycleBounds.cargo:cycleBounds.road).map(([l,r,w])=>{
+      const u=(l+r)*.5,h=(r-l)*.5;
+      return {x:q.x+c*u,z:q.z-s*u,c,s,h,w,rx:Math.abs(c)*h+Math.abs(s)*w,rz:Math.abs(s)*h+Math.abs(c)*w};
+    });
+  }
+  function boxGap(a,b){
+    const x=b.x-a.x,z=b.z-a.z,cos=Math.abs(a.c*b.c+a.s*b.s),sin=Math.abs(a.c*b.s-a.s*b.c);
+    return Math.max(
+      Math.abs(x*a.c-z*a.s)-a.h-b.h*cos-b.w*sin,
+      Math.abs(x*a.s+z*a.c)-a.w-b.w*cos-b.h*sin,
+      Math.abs(x*b.c-z*b.s)-b.h-a.h*cos-a.w*sin,
+      Math.abs(x*b.s+z*b.c)-b.w-a.w*cos-a.h*sin);
+  }
+  function cycleContacts(q,rider){
+    const boxes=cycleBoxes(q),contacts=new Map();
+    function add(key,depth){
+      if(depth>1e-7)contacts.set(key,Math.max(depth,contacts.get(key)||0));
+    }
+    function disc(key,x,z,r){
+      for(const a of boxes){
+        const dx=x-a.x,dz=z-a.z;
+        const u=Math.abs(dx*a.c-dz*a.s)-a.h,v=Math.abs(dx*a.s+dz*a.c)-a.w;
+        add(key,r-Math.hypot(Math.max(u,0),Math.max(v,0))-Math.min(0,Math.max(u,v)));
       }
     }
-    return true;
+    for(const a of boxes){
+      add('west',-7.98-a.x+a.rx);add('east',a.x+a.rx-4.36);
+      add('shop',.38-a.z+a.rz);add('rail',a.z+a.rz-2.836);
+      if(a.x+a.rx>3.76)add('lift',Math.max(.82-a.z+a.rz,a.z+a.rz-2.61));
+    }
+    for(const {display:b} of roadBikes.values()){
+      if(b.kind===q.kind||Math.abs(q.x-b.x)>2.5||Math.abs(q.z-b.z)>2.5)continue;
+      for(const ob of cycleBoxes(b))for(const a of boxes)add(b.kind,.026-boxGap(a,ob));
+    }
+    for(const p of cast){
+      if(p===rider||!p.rig?.visual.visible)continue;
+      const pt=p.rig.visual.position;
+      disc(p.id,pt.x,pt.z,.215);
+    }
+    if(festive&&seasonTree&&!tree.enabled)disc('tree',-1.61,.83,.34);
+    return contacts;
   }
+  function clearCycle(q,rider){return !cycleContacts(q,rider).size}
+  function steerClear(q,ds,da,rider){
+    // Try the requested arc, then straight or pivoting motion. A resting contact
+    // never locks out a move which reduces an existing overlap in an old take.
+    let previous;
+    function accept(next){
+      const hits=cycleContacts(next,rider);
+      if(!hits.size)return true;
+      previous??=cycleContacts(q,rider);
+      if(!previous.size)return false;
+      let better=hits.size<previous.size;
+      for(const [id,depth] of hits){
+        const old=previous.get(id)||0;
+        if(depth>old+1e-7)return false;
+        if(depth<old-1e-7)better=true;
+      }
+      return better;
+    }
+    function tryMove(d,turn,slide=0){
+      const mid=q.a+turn*.5;
+      const test={...q,a:q.a+turn,x:q.x+d*Math.cos(mid),z:q.z-d*Math.sin(mid)};
+      if(slide){
+        // Turn about a tyre touching the kerb, without moving down the lane.
+        const hull=cycleBoxes(test);
+        const high=Math.max(...hull.map(b=>b.z+b.rz)),low=Math.min(...hull.map(b=>b.z-b.rz));
+        const dz=Math.max(0,.38-low)-Math.max(0,high-2.836);
+        if(Math.abs(dz)>1.25*Math.abs(turn)+1e-6)return false;
+        test.z+=dz;
+      }
+      if(!accept(test))return false;
+      q.x=test.x;q.z=test.z;q.a=test.a;q.d+=d;
+      if(!d)q.speed=0;
+      return true;
+    }
+    if(tryMove(ds,da))return;
+    if(da&&tryMove(ds,da,true))return;
+    if(da&&ds&&tryMove(ds,0))return;
+    if(da&&tryMove(0,da,true))return;
+    // At a nose-to-nose contact the far end can still swing round the contact.
+    if(da){
+      const corners=cycleBounds[q.kind==='cargo'?'cargo':'road'];
+      let best=null,dist=Infinity;
+      for(const [rear,front,w] of corners)for(const u of [rear,front])for(const v of [-w,w]){
+        const [x,z]=ridePos(q,u,v),next={...q,a:q.a+da};
+        const [nx,nz]=ridePos(next,u,v);
+        next.x+=x-nx;next.z+=z-nz;
+        const move=Math.hypot(x-nx,z-nz);
+        if(move<dist&&accept(next)){best=next;dist=move}
+      }
+      if(best){q.x=best.x;q.z=best.z;q.a=best.a}
+    }
+    q.speed=0;
+  }
+
   function standBeside(q,side){
     return ridePos(q,.027,(q.kind==='cargo'?.515:.426)*side);
   }
@@ -1500,12 +1599,14 @@ async function main() {
       if(!side){notifyShot('行去單車另一邊再試');return}
       const [sx,sz]=standBeside(parked,side);
       let target=parked;
-      // Clear the adjacent cycle before rolling away, including the wide cargo axle.
-      const pull=Math.min(.99,Math.max(0,parked.z-1.53));
-      for(let i=1;i<=12;i++){
-        const test={...parked,z:parked.z-pull*i/12};
-        if(!clearCycle(test,rider)||exitSide(test,side)!==side)break;
-        target=test;
+      // Lift a leaning two-wheeler one step off the rail. A trike and
+      // free-standing bikes can be mounted exactly where they were left.
+      if(parked.kind!=='cargo'&&Math.abs(parked.lean)>.001){
+        for(let i=1;i<=12;i++){
+          const test={...parked,z:parked.z-.58*i/12,lean:0};
+          if(!clearCycle(test,rider)||exitSide(test,side)!==side)break;
+          target=test;
+        }
       }
       const q={...parked,mode:'on',side,clock:0,grip:0,mount:0,speed:0,steer:0};
       const turn=angleDelta(v.r,rideSide(q));
@@ -1517,44 +1618,85 @@ async function main() {
   }
   function pedal(q,dt,rider){
     const trike=q.kind==='cargo';
-    const drive=T.MathUtils.clamp(+keys.has('w')-keys.has('s')-steering.y,-1,1);
+    let drive=T.MathUtils.clamp(+keys.has('w')-keys.has('s')-steering.y,-1,1);
+    if(Math.abs(drive)<.12)drive=0;
+    // Braking down to zero must not turn into reverse while S is held.
+    if(drive>=0)q.braking=false;
+    if(trike&&drive<0&&(q.speed>0||q.braking)){q.braking=true;drive=0}
     const turn=T.MathUtils.clamp(+keys.has('a')-keys.has('d')-steering.x,-1,1);
     const max=trike?1.47:2.12;
     const target=drive*(drive<0?.92:slowWalk?.77:max*(keys.has('shift')?1.36:1));
     const n=Math.ceil(dt/.018)||1,h=dt/n;
     for(let i=0;i<n;i++){
-      const accel=(q.speed*drive<0?5:!drive?3.1:trike?1.45:2.25)*h;
+      const accel=(q.braking||q.speed*drive<0?5:!drive?3.1:trike?1.45:2.25)*h;
       q.speed+=T.MathUtils.clamp(target-q.speed,-accel,accel);
       q.steer=T.MathUtils.damp(q.steer,turn*.63,10,h);
       const ds=q.speed*h;
       const da=Math.tan(q.steer)*ds/(trike?1.404:1.005)+turn*h*.91*(1-easeRide(Math.abs(q.speed),0,.75));
       if(!ds&&!da)continue;
-      const mid=q.a+da/2;
-      const test={...q,a:q.a+da,x:q.x+ds*Math.cos(mid),z:q.z-ds*Math.sin(mid)};
-      if(clearCycle(test,rider)){
-        q.x=test.x;q.z=test.z;q.a=test.a;q.d+=ds;
-      }else if(da&&clearCycle({...q,a:q.a+da},rider)){
-        q.a+=da;q.speed=0;
-      }else q.speed=0;
+      steerClear(q,ds,da,rider);
     }
     q.lean=trike?0:T.MathUtils.damp(q.lean,-q.steer*Math.abs(q.speed)*.062,8,dt);
   }
+  // The same timeline runs backwards on return. The leading boot plants
+  // before the frame crosses the gap, then the other boot comes alongside.
+  function carryMotion(t,travel){
+    const grip=easeRide(t,0,.33);
+    const lift=easeRide(t,.46,.75)*(1-easeRide(t,1.53,1.82));
+    const lead=easeRide(t,.69,1.15),trail=easeRide(t,1.12,1.60);
+    const body=.5*(lead+trail),bike=easeRide(t,.814,1.584);
+    const bend=.084*easeRide(t,.12,.46)*(1-easeRide(t,.46,.76))+
+      .064*easeRide(t,1.51,1.81)*(1-easeRide(t,1.82,2.04));
+    return {grip,lift:.103*lift,bend,body,bike,
+      first:(body-lead)*travel,second:(body-trail)*travel,
+      toeA:.081*Math.sin(lead*Math.PI),toeB:.072*Math.sin(trail*Math.PI),
+      weight:.032*(Math.sin(Math.PI*lead)-Math.sin(Math.PI*trail))};
+  }
+  function transferCycle(v,q,local){
+    const on=q.mode==='on',trike=q.kind==='cargo';
+    const [x,z,a,lean,dx,dz,da,dl]=q.path;
+    const travel=Math.hypot(dx-x,dz-z);
+    const carry=!trike&&travel>.045;
+    const start=carry?2.055:trike?.25:.38,end=start+.77;
+    const t=on?local:end-local;
+    const m=carry?carryMotion(t,travel):null;
+    const u=m?m.bike:trike?0:easeRide(t,0,start);
+    const progress=on?u:1-u;
+    q.x=T.MathUtils.lerp(x,dx,progress);q.z=T.MathUtils.lerp(z,dz,progress);
+    q.a=T.MathUtils.lerp(a,da,progress);
+    q.mount=easeRide(t,start,end);
+    q.grip=m?m.grip:easeRide(t,0,start);
+    q.lean=trike?0:(on?lean:dl)*(1-easeRide(t,.28,carry?.52:start))+
+      (on?0:lean)*easeRide(t,start,end);
+    q.lift=m?.lift||0;q.bend=m?.bend||0;q.weight=m?.weight||0;
+    q.first=m?.first||0;q.second=m?.second||0;q.toeA=m?.toeA||0;q.toeB=m?.toeB||0;
+    // The rider's centre moves with the stance, not with the bicycle.
+    const body=m?(on?m.body:1-m.body):progress;
+    const standing={...q,x:T.MathUtils.lerp(x,dx,body),z:T.MathUtils.lerp(z,dz,body),
+      a:T.MathUtils.lerp(a,da,body)};
+    const [sx,sz]=standBeside(standing,q.side);
+    const [rx,rz]=ridePos(q,-.232);
+    v.x=T.MathUtils.lerp(sx,rx,q.mount);v.y=-T.MathUtils.lerp(sz,rz,q.mount);
+    v.r=T.MathUtils.lerp(rideSide(standing),rideFacing(q),q.mount);
+  }
+
   function advanceBike(v,dt){
     if(!v.ride){letGo(v);return}
     // Never mutate a recorded sample. Event paths are shallow copies.
-    if(v.ride.mode==='ride'&&!v.ride.speed&&Math.abs(v.ride.steer)<.0001&&Math.abs(v.ride.lean)<.0001&&
+    if(v.ride.mode==='ride'&&!v.ride.braking&&!v.ride.speed&&Math.abs(v.ride.steer)<.0001&&Math.abs(v.ride.lean)<.0001&&
        !steering.lengthSq()&&!['w','a','s','d'].some(k=>keys.has(k)))return;
     const q=v.ride={...v.ride},take=studioOn?actorTake():null;
     const view=take?.view||camera,rider=take?.p||player;
     const before=q.a;
-    const moving=q.mode==='ride',trike=q.kind==='cargo';
+    const moving=q.mode==='ride';
     v.gait=0;
     if(moving){
       pedal(q,dt,rider);
       view.rotation.y+=q.a-before;
+      const [rx,rz]=ridePos(q,-.232);
+      v.x=rx;v.y=-rz;v.r=rideFacing(q);
     }else{
       const on=q.mode==='on',t=q.clock+=dt;
-      const [x,z,a,lean,dx,dz,da,dl]=q.path;
       const start=on?q.approach[4]:0;
       if(on&&t<start){
         const [sx,sz,r,turn]=q.approach,[ex,ez]=standBeside(q,q.side);
@@ -1562,19 +1704,8 @@ async function main() {
         v.x=T.MathUtils.lerp(sx,ex,u);v.y=-T.MathUtils.lerp(sz,ez,u);v.r=r+turn*u;
         v.gait=.65*Math.sin(Math.PI*t/start);v.stride=(v.stride||0)+dt*v.gait*1.55;dirty=true;return;
       }
-      const travel=Math.hypot(dx-x,dz-z);
-      const slide=Math.max(.12,travel*.89);
-      const local=t-start;
-      const elapsed=on?local:.98+slide+.62-local;
-      const u=easeRide(elapsed,.47,.47+slide);
-      const progress=on?u:1-u;
-      q.x=T.MathUtils.lerp(x,dx,progress);q.z=T.MathUtils.lerp(z,dz,progress);
-      q.a=T.MathUtils.lerp(a,da,progress);
-      q.grip=easeRide(elapsed,0,.32);
-      q.mount=easeRide(elapsed,.47+slide,1.18+slide);
-      q.lean=trike?0:on?lean*(1-easeRide(elapsed,.31,.54)):dl*(1-easeRide(elapsed,.31,.54))+lean*easeRide(elapsed,.63+slide,1.6+slide);
+      transferCycle(v,q,t-start);
       q.steer=T.MathUtils.damp(q.steer,0,16,dt);
-      v.gait=Math.min(.48,travel)*Math.sin(Math.PI*u);v.stride=(v.stride||0)+dt*v.gait*2;
       if(on&&q.mount>0){
         const yaw=q.a-Math.PI/2;
         view.rotation.y+=Math.atan2(Math.sin(yaw-view.rotation.y),Math.cos(yaw-view.rotation.y))*(1-Math.exp(-7*dt));
@@ -1582,12 +1713,9 @@ async function main() {
       }
       if(on&&q.mount===1){
         q.mode='ride';delete q.path;delete q.clock;delete q.approach;
-        notifyShot(mobile?'搖桿踩車轉向 · 撳落車泊車':'W 踩車 · S 煞車／後退 · A / D 轉向 · E 泊車');
+        notifyShot(mobile?'搖桿踩車轉向 · 撳落車泊車':q.kind==='cargo'?'W 前進 · S 煞停，再撳先後退 · A / D 轉向 · E 落車':'W 踩車 · S 煞車／後退 · A / D 轉向 · E 泊車');
       }
     }
-    const [sx,sz]=standBeside(q,q.side),[rx,rz]=ridePos(q,-.232);
-    v.x=T.MathUtils.lerp(sx,rx,q.mount);v.y=-T.MathUtils.lerp(sz,rz,q.mount);
-    v.r=T.MathUtils.lerp(rideSide(q),rideFacing(q),q.mount);
     if(q.mode==='off'&&!q.grip){
       const {kind,x,z,a,d,lean}=q,parked={kind,x,z,a,d,lean,steer:0};
       if(take)v.parked={...v.parked,[kind]:parked};
