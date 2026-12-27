@@ -25,13 +25,20 @@ function faceFinish(m) {
       vec2 r=vec2(abs(mm.x)-31.,mm.y);
       float d=length(r/vec2(25.,22.));
       vec3 skin=texture2D(map,uvSkin).rgb;
-      float rimZone=(1.-smoothstep(.10,.35,abs(d-1.)))*smoothstep(5.,14.,abs(mm.x));
+      float rimZone=(1.-smoothstep(.08,.28,abs(d-1.)))*smoothstep(5.,14.,abs(mm.x));
+      float lid=length((r-vec2(0.,8.))/vec2(16.,5.));
+      rimZone*=smoothstep(.91,1.45,lid);
       float temple=smoothstep(44.,55.,abs(mm.x))*(1.-smoothstep(2.,9.,abs(mm.y-12.)));
       float cheek=smoothstep(34.,48.,abs(mm.x))*(1.-smoothstep(6.,20.,abs(mm.y+52.)));
       vec2 offset=normalize(r+vec2(.01,.01))*vec2(sign(mm.x),-1.)*.045;
       vec3 border=texture2D(map,uvSkin+offset).rgb;
       vec3 fill=texture2D(map,uvSkin+vec2(0.,.048)).rgb;
-      skin=mix(skin,mix(fill,border,.6),rimZone*.83);
+      vec3 inner=texture2D(map,uvSkin-offset*.59).rgb;
+      skin=mix(skin,mix(inner,border,.54),rimZone*.88);
+      vec2 px=vec2(1.5/1024.,0.);
+      vec3 blur=.25*(texture2D(map,uvSkin+px).rgb+texture2D(map,uvSkin-px).rgb+
+        texture2D(map,uvSkin+px.yx).rgb+texture2D(map,uvSkin-px.yx).rgb);
+      skin+=.39*(skin-blur)*(1.-smoothstep(.78,1.28,lid));
       skin=mix(skin,fill,temple*.95);
       skin=mix(skin,texture2D(map,uvSkin-vec2(0.,.061)).rgb,cheek*.78);
       diffuseColor.rgb*=skin;`);
@@ -569,17 +576,36 @@ function fitPortrait(m,atlas,index){
   };
 }
 
+// Remove only the disconnected remnants of the scanned spectacles. Their
+// silhouette and baked highlights otherwise sit above the live temples.
+function clearOldTemples(g){
+  const p=g.attributes.position,ix=g.index.array,root=Int32Array.from({length:p.count},(_,i)=>i);
+  function id(i){
+    while(root[i]!==i)i=root[i]=root[root[i]];
+    return i;
+  }
+  for(let i=0;i<ix.length;i+=3){
+    const a=id(ix[i]);
+    root[id(ix[i+1])]=a;root[id(ix[i+2])]=a;
+  }
+  const keep=new Uint8Array(p.count);
+  for(let i=0;i<p.count;i++){
+    const x=Math.abs(p.getX(i)),y=p.getY(i),z=p.getZ(i);
+    if(x<.070||x>.083||y<1.623||y>1.642||z<-.037||z>.024)keep[id(i)]=1;
+  }
+  g.setIndex(new T.BufferAttribute(ix.filter(i=>keep[id(i)]),1));
+}
 function addLenses(neck){
   const mat=new T.MeshPhysicalMaterial({color:0xbbd8ec,roughness:.095,metalness:0,
-    transparent:true,opacity:.094,depthWrite:false,envMapIntensity:1.15,ior:1.49});
+    transparent:true,opacity:.046,depthWrite:false,envMapIntensity:1.15,ior:1.49});
   mat.onBeforeCompile=s=>{
     s.fragmentShader=s.fragmentShader.replace('#include <opaque_fragment>',`
       vec3 eyeDir=normalize(vViewPosition);
       vec3 r=inverseTransformDirection(reflect(-eyeDir,normal),viewMatrix);
       float strip=1.-smoothstep(.008,.068,abs(r.y+.16*r.x-.105));
       float edge=pow(1.-abs(dot(eyeDir,normal)),3.);
-      diffuseColor.a+=.13*strip+.24*edge;
-      outgoingLight+=vec3(.44,.56,.70)*(strip*.68+edge);
+      diffuseColor.a+=.045*strip+.14*edge;
+      outgoingLight+=vec3(.44,.56,.70)*(strip*.22+edge*.6);
       #include <opaque_fragment>`);
   };
   for(const side of [-1,1]){
@@ -587,22 +613,22 @@ function addLenses(neck){
     const pos=geo.attributes.position;
     for(let i=0;i<pos.count;i++){
       const x=pos.getX(i),y=pos.getY(i);
-      pos.setXYZ(i,.027*x*(1+.115*y),.023*y,.003*y-.0015*(x*x+y*y));
+      pos.setXYZ(i,.027*x*(1+.115*y),.023*y,.003*y-.0015*(x*x+y*y)-.006*x*side);
     }
     // The normals give a smooth highlight across the lens.
     const normal=geo.attributes.normal;
     for(let i=0;i<pos.count;i++)normal.setXYZ(i,pos.getX(i)*4.6,pos.getY(i)*6.4-.04,1);
     geo.normalizeNormals();
-    const acetate=new T.MeshStandardMaterial({color:0xd4bda7,roughness:.21,metalness:.15,transparent:true,opacity:.56});
+    const acetate=new T.MeshStandardMaterial({color:0xd4bda7,roughness:.26,metalness:.15,transparent:true,opacity:.48});
     function rim(points,radius,loop=false){
-      const path=new T.CatmullRomCurve3(points.map(p=>new T.Vector3(side*p[0],p[1]-1.48,p[2])),loop);
+      const path=new T.CatmullRomCurve3(points.map(p=>new T.Vector3(side*p[0],p[1]-1.48,p[2]-.011*T.MathUtils.smoothstep(p[0],.008,.061))),loop);
       neck.add(new T.Mesh(new T.TubeGeometry(path,loop?64:20,radius,10,loop),acetate));
     }
     rim([[.006,1.633,.104],[.014,1.645,.106],[.034,1.648,.106],[.056,1.644,.104],[.061,1.633,.102],[.056,1.613,.100],[.043,1.603,.1],[.026,1.602,.1],[.012,1.611,.1]],.00188,true);
-    rim([[.059,1.634,.103],[.069,1.635,.093],[.074,1.634,.048],[.077,1.632,.016],[.077,1.616,-.008]],.00165);
+    rim([[.059,1.634,.103],[.069,1.635,.093],[.074,1.635,.048],[.076,1.639,.021],[.075,1.641,.009],[.074,1.626,-.010]],.00165);
     if(side>0)rim([[-.008,1.634,.104],[0,1.637,.106],[.008,1.634,.104]],.0016);
     const lens=new T.Mesh(geo,mat);
-    lens.position.set(side*.033,1.625-1.48,.101);
+    lens.position.set(side*.033,1.625-1.48,.096);
     lens.renderOrder=2;neck.add(lens);
   }
 }
@@ -746,6 +772,113 @@ function tailorHem(source){
   top.setIndex(keep);
   pants.setIndex([...pants.index.array,...append]);
 }
+// Dimensions in millimetres, fitted on the two ankle centres of each scan.
+// The toe side breaks higher than the heel. Turn the edge under the fabric
+// instead of exposing the irregular triangle boundary at the shoe collar.
+function trouserBreak(g,index){
+  const p=g.attributes.position,sm=T.MathUtils.smoothstep,mix=T.MathUtils.lerp;
+  const [left,right,cz,rx,rz,low,high]=[
+    [107,120,-62,67,82,51,64],[112,110,-49,73,83,54,78],
+    [132,132,-34,84,105,49,79],[118,111,-45,76,94,47,79]
+  ][index];
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i)*1000,y=p.getY(i)*1000,z=p.getZ(i)*1000;
+    if(y>560)continue;
+    const side=Math.sign(x),cx=side*(x<0?left:right);
+    let X=x,Y=y,Z=z;
+    if(index===1){
+      const t=sm(y,130,210)*(1-sm(y,365,560))*.69;
+      const a=Math.atan2(z+57,(x-cx));
+      X=mix(x,cx+71*Math.cos(a),t);
+      Z=mix(z,-57+68*Math.sin(a),t);
+    }
+    const a=Math.atan2((z-cz)/rz,(x-cx)/rx),s=Math.sin(a),c=Math.cos(a);
+    const toe=sm(s,-.15,1);
+    const hem=low+(high-low)*toe+1.7*Math.sin(3*a+side);
+    const start=index===1?103:118;
+    const amount=1-sm(y,start,index===1?210:178);
+    const fold=sm(y,start-13,start);
+    const ripple=1.4*Math.cos(4*a+.04*y)+1.2*Math.sin(a*6-.08*y);
+    const radius=ripple+1.1*Math.exp(-Math.pow((y-start-4)/2,2))-9*(1-fold);
+    const curve=v=>Math.sign(v)*Math.pow(Math.abs(v),.86);
+    X=mix(X,cx+curve(c)*(rx+radius),amount);
+    Z=mix(Z,cz+curve(s)*(rz+radius)+toe*5,amount);
+    Y=mix(Y,hem+Math.max(0,y-start)+5*(1-fold),amount);
+    p.setXYZ(i,X*.001,Y*.001,Z*.001);
+  }
+  g.computeVertexNormals();
+}
+// Low-cut trail runners. Each cross section describes the back-to-toe
+// distance, half-width, toe rocker and height of the mesh upper in mm.
+function trailShoes(source){
+  const profile=[[-129,0,7,36],[-125,24,4,43],[-114,42,1,57],[-89,49,0,122],[-54,49,0,128],[-18,46,1,122],[17,47,1,104],[49,51,0,84],[84,54,0,68],[116,50,2,56],[143,39,8,48],[156,22,14,46],[160,0,17,42]];
+  const parts=new Map();
+  function add(geo,tint){
+    if(!parts.has(tint))parts.set(tint,[[],[],[]]);
+    const [points,normals,indices]=parts.get(tint),offset=points.length/3;
+    if(!geo.attributes.normal)geo.computeVertexNormals();
+    for(const x of geo.attributes.position.array)points.push(x);
+    for(const x of geo.attributes.normal.array)normals.push(x);
+    for(const i of geo.index.array)indices.push(i+offset);
+    geo.dispose();
+  }
+  const sole=0x222124,rubber=0x383737,trim=0x635d55,sand=0xab9f8c,mesh=0x817768;
+  for(const s of [-1,1]){
+    const at=(x,y,z)=>new T.Vector3((s*((s>0?111:118)+.085*(z+43))+x)*.001,y*.001,z*.001);
+    function layer(rows,tint){
+      const verts=[],ix=[],n=rows.length;
+      for(const [j,[z,w,rock,h]] of profile.entries())for(let i=0;i<n;i++){
+        const [width,y]=rows[i],k=j*n+i,l=j*n+(i+1)%n;
+        verts.push(...at(w*width,y(h,rock,z),z).toArray());
+        if(j)ix.push(k-n,k,l,l,l-n,k-n);
+      }
+      const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(verts,3));g.setIndex(ix);add(g,tint);
+    }
+    // The two faces of each sole wrap around a bevel at the tread.
+    function band(w,top,bt,tint){
+      layer([[-w*.95,bt],[-w,(h,r,z)=>bt(h,r,z)+2],[-w,top],[w,top],[w,(h,r,z)=>bt(h,r,z)+2],[w*.95,bt]],tint);
+    }
+    band(1.04,(h,r)=>r+13,(h,r)=>r+5,sole);
+    band(1.02,(h,r,z)=>r+26+Math.max(0,-z)*.052,(h,r)=>r+12,sand);
+    band(1,(h,r,z)=>r+31+Math.max(0,-z)*.05,(h,r,z)=>r+24+Math.max(0,-z)*.05,trim);
+    const rows=[];
+    for(let j=0;j<=20;j++){
+      const a=j*Math.PI/20;
+      rows.push([-.984*Math.cos(a),(h,r,z)=>r+24+(Math.max(h,r+33)-r-24)*Math.pow(Math.sin(a),.68)]);
+    }
+    layer(rows,mesh);
+    function line(points,r,tint){
+      const path=new T.CatmullRomCurve3(points.map(args=>at(...args)));
+      add(new T.TubeGeometry(path,points.length*4,r*.001,7,false),tint);
+    }
+    for(const dir of [-1,1]){
+      // Heel stabiliser, diagonal supports, low mudguard and toe bumper.
+      line([[-43,42,-111],[-50,36,-80],[-48,32,-25],[-53,31,63],[-53,32,96],[-41,40,138],[-10,45,158],[0,45,159]].map(([x,y,z])=>[x*dir,y,z]),5,rubber);
+      for(const z of [-34,-4,26,56,86]){
+        const y=98-.45*z;
+        line([[dir*50,32,z-29],[dir*51,43,z-16],[dir*44,y*.76+2,z+3],[dir*28,y,z+15]],3.3,trim);
+      }
+      line([[dir*42,31,-107],[dir*48,47,-77],[dir*44,54,-49],[dir*38,67,-17],[dir*24,92,25]],3.4,sand);
+      for(let i=0;i<4;i++){
+        const z=33+i*17,h=95-i*9;
+        line([[dir*25,h-6,z],[-dir*2,h+2,z+8],[-dir*24,h-14,z+17]],1.32,sole);
+      }
+      for(let j=0;j<14;j++){
+        const z=-112+18*j;
+        const block=new T.BoxGeometry(.041,.008,.012);
+        block.rotateY(dir*.41*(z>0?1:-1));block.translate(...at(dir*23,4+Math.max(0,z-108)*.24,z).toArray());add(block,sole);
+      }
+    }
+    line([[0,88,50],[0,82,59],[0,80,65]],5,rubber);
+  }
+  for(const [color,[p,n,i]] of parts){
+    const g=new T.BufferGeometry();
+    g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('normal',new T.Float32BufferAttribute(n,3));g.setIndex(i);
+    const m=new T.MeshStandardMaterial({color,roughness:.79,side:T.DoubleSide});m.name='Trail runner';
+    source.add(new T.Mesh(g,m));
+  }
+}
+
 function rigActor(source,index){
   if(index===1)tailorHem(source);
   const visual=new T.Group(),bones=[],size=index===1?.954:1;
@@ -777,14 +910,45 @@ function rigActor(source,index){
   const sway={value:new T.Vector3()};
   if(index===0)addFasteners(source);
   if(index===2)addLenses(neck);
+  if(index===3)trailShoes(source);
   source.updateMatrixWorld(true);
   const smooth=T.MathUtils.smoothstep;
   source.traverse(o=>{
     if(!o.isMesh)return;
     const geo=o.geometry.clone().applyMatrix4(o.matrixWorld);
+    if(index===2&&o.material.name.includes("face and hands"))clearOldTemples(geo);
+    // Blend the socket into the cheek without moving the lids or the bridge.
+    if(index===2&&/restored face|face and hands/i.test(o.material.name)){
+      const p=geo.attributes.position;
+      for(let i=0;i<p.count;i++){
+        const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+        const eye=Math.exp(-(((Math.abs(x)-.031)/.020)**2+((y-1.616)/.012)**2));
+        p.setZ(i,z-.0037*eye*smooth(z,.038,.062));
+        if(o.material.name.includes('restored face')){
+          const uv=geo.attributes.uv;
+          const under=Math.exp(-(((Math.abs(x)-.031)/.017)**2+((y-1.619)/.008)**2));
+          uv.setY(i,uv.getY(i)+.012*under);
+        }
+      }
+    }
+    if(index===3&&o.material.name!=='Trail runner'){
+      geo.computeBoundingBox();
+      if(geo.boundingBox.max.y<.14)return;
+    }
+    if(index<3&&/Footwear|Graphite rubber|Ivory screen print|Ink blue mesh/i.test(o.material.name)){
+      const p=geo.attributes.position;
+      for(let i=0;i<p.count;i++){
+        const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+        if(y>.125)continue;
+        const t=.24*smooth(y,.057,.094)*(1-smooth(z,.026,.082));
+        const cx=Math.sign(x)*[.11,.11,.132][index];
+        p.setXYZ(i,x+(cx-x)*t,y,z-(z+.04)*t);
+      }
+    }
     const strands=index===3&&o.parent.name.includes('Hair under cap');
     if(strands)tuckCapHair(geo);
     if(strands||(!mobile&&/knit|hoodie|flannel|denim|twill|cap and hair|cotton/i.test(o.material.name)))refineSurface(geo);
+    if(/Denim|Cotton chinos|heavyweight cotton|Cotton twill/i.test(o.material.name))trouserBreak(geo,index);
     const a=geo.attributes.position;
     const idx=new Uint16Array(a.count*4),wt=new Float32Array(a.count*4);
     const watch=/watch|display|side button/i.test(o.parent.name);
@@ -1692,8 +1856,29 @@ async function main() {
     }
     return 0;
   }
+  function pickup(q,side,rider){
+    if(q.kind==='cargo')return q;
+    // One step towards the rider, in bike coordinates even when facing west.
+    // Stop short of other vehicles and leave space for both feet throughout.
+    let target=null;
+    for(let i=1;i<=12;i++){
+      const [x,z]=ridePos(q,0,side*i*.58/12),test={...q,x,z,lean:0};
+      if(!clearCycle(test,rider)||exitSide(test,side)!==side)break;
+      if(i>=3)target=test;
+    }
+    return target;
+  }
   function destination(q,rider){
     const b=roadBikes.get(q.kind),dir=Math.cos(q.a)>=0?1:-1;
+    // Getting straight back off reverses the pickup, even on a kickstand.
+    if(q.pickupSpot){
+      const [x,z,a,lean,tx,tz]=q.pickupSpot;
+      if(Math.hypot(tx-q.x,tz-q.z)<.002&&Math.abs(a-q.a)<.002){
+        const old={...q,x,z,a,lean};
+        if(exitSide(old,q.side)===q.side&&Array.from({length:12},(_,i)=>sampleRide(q,old,(i+1)/12))
+          .every(p=>clearCycle(p,rider)&&exitSide(p,q.side)===q.side))return old;
+      }
+    }
     // Keep the service recess and door clear. Only lean against solid rail spans.
     if(q.kind!=='cargo'&&q.z>=1.55&&Math.abs(Math.cos(q.a))>.67&&
        (q.x< -1.01||q.x>2.62)){
@@ -1701,7 +1886,10 @@ async function main() {
       const parked={...q,a,z:b.home.z,lean:dir*b.angle,side:-dir};
       if(clearCycle(parked,rider)&&exitSide(parked,-dir)===-dir){
         let fits=true;
-        for(let i=1;i<9;i++)if(!clearCycle(sampleRide(q,parked,i/9),rider))fits=false;
+        for(let i=1;i<9;i++){
+          const p=sampleRide(q,parked,i/9);
+          if(!clearCycle(p,rider)||exitSide(p,-dir)!==-dir)fits=false;
+        }
         if(fits)return parked;
       }
     }
@@ -1711,6 +1899,7 @@ async function main() {
   function handleBike(v,id){
     const rider=studioOn?actorTake()?.p:player;
     if(v.bikeKind){letGo(v);dirty=true;return}
+    if(v.ride ? id!=='park-'+v.ride.kind : !id?.startsWith('lift-'))return;
     if(v.ride){
       const q=v.ride;
       if(q.mode!=='ride')return;
@@ -1720,24 +1909,18 @@ async function main() {
         path:[q.x,q.z,q.a,q.lean,dest.x,dest.z,dest.a,dest.lean]};
     }else{
       const b=roadBikes.get(id.slice(5));if(!b)return;
-      const parked=b.display;
-      const side=exitSide(parked,bikeCoords(parked,v.x,-v.y)[1]>=0?1:-1);
+      const parked=b.display;if(parked.mode)return;
+      const preferred=bikeCoords(parked,v.x,-v.y)[1]>=0?1:-1;
+      const side=exitSide(parked,preferred);
       if(!side){notifyShot('行去單車另一邊再試');return}
       const [sx,sz]=standBeside(parked,side);
-      let target=parked;
-      // Lift a leaning two-wheeler one step off the rail. A trike and
-      // free-standing bikes can be mounted exactly where they were left.
-      if(parked.kind!=='cargo'&&Math.abs(parked.lean)>.001){
-        for(let i=1;i<=12;i++){
-          const test={...parked,z:parked.z-.58*i/12,lean:0};
-          if(!clearCycle(test,rider)||exitSide(test,side)!==side)break;
-          target=test;
-        }
-      }
+      const target=pickup(parked,side,rider);
+      if(!target){notifyShot('呢邊唔夠位拉車，請移開障礙物或行去另一邊');return}
       const q={...parked,mode:'on',side,clock:0,grip:0,mount:0,speed:0,steer:0};
       const turn=angleDelta(v.r,rideSide(q));
       q.approach=[v.x,-v.y,v.r,turn,Math.max(.25,Math.hypot(v.x-sx,v.y+sz)*1.23,Math.abs(turn)/300)];
       q.path=[q.x,q.z,q.a,q.lean,target.x,target.z,target.a,0];
+      if(parked.kind!=='cargo')q.pickupSpot=[q.x,q.z,q.a,q.lean,target.x,target.z];
       v.ride=q;
     }
     v.gait=0;v.speed=0;delete v.joints;keys.clear();releaseStick();dirty=true;
@@ -6441,7 +6624,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     else if(id==='drop'||id==='take')moveWater();
     else sitDown(id);
   }
-  const prompts={'lift-giant':'踩 GIANT','lift-wine':'踩酒紅單車','lift-cargo':'踩三輪車','park-giant':'落車泊好','park-wine':'落車泊好','park-cargo':'停泊三輪車',ledge:'坐門口台階',tree:'燈飾',lift:'撳𨋢',chair:'坐辦公椅',stool:'坐木凳',stand:'企起身',take:'拎水',drink:'飲水',drop:'放低水樽'};
+  const prompts={'lift-giant':'拉出 GIANT 上車','lift-wine':'拉出酒紅單車上車','lift-cargo':'上三輪車','park-giant':'落車泊好','park-wine':'落車泊好','park-cargo':'停泊三輪車',ledge:'坐門口台階',tree:'燈飾',lift:'撳𨋢',chair:'坐辦公椅',stool:'坐木凳',stand:'企起身',take:'拎水',drink:'飲水',drop:'放低水樽'};
   function actionLabel(i,id){
     if(i===0)return 'E · ';
     if(i===1)return id==='drink'?'⌘E / F · ':'⌘E · ';
