@@ -217,6 +217,7 @@ async function model(raw,actor=false) {
 const pos = (x, y, z) => new T.Vector3(x, z, -y);
 const cycleOffset=.51;
 const roadBikes=new Map();
+const liftSetback=1.408;
 const ridePos=(q,x,z=0)=>[q.x+x*Math.cos(q.a)+z*Math.sin(q.a),q.z-x*Math.sin(q.a)+z*Math.cos(q.a)];
 function showCycle(b,q){
   b.display=q;
@@ -302,7 +303,7 @@ const views = {
   signs:[pos(2.805,-1.383,1.08),pos(4.72,-1.272,1.07),'𨋢口指示牌',78],
   chair: [pos(.53,-.92,1.22),pos(1.672,.416,.5),'白色辦公椅',53],
   step: [pos(.04,-2.54,.895),pos(.02,.15,.43),'門口一級',75],
-  lift: [pos(1.94,-1.73,1.06),pos(4.85,-1.73,1.00),'街市升降機',56],
+  lift: [pos(1.94,-1.73,1.06),pos(4.85+liftSetback,-1.73,1.00),'街市升降機',56],
   profile: [pos(.86,-1.6,.69),pos(.1,-.30,.12),'門級側面',59],
   scale: [pos(-.51,.36,1.56),pos(-1.62,.67,1.059),'磅同錢兜',48],
   gap: [pos(.803,3.36,1.56),pos(.782,5.34,.92),'舖尾通道',65],
@@ -1460,6 +1461,10 @@ function distanceTo(p,x,y) {
   if(['chair','stool','tree'].includes(p.id))return Math.hypot(a,b)-p.w/2;
   return Math.hypot(Math.max(Math.abs(a)-p.w/2,0),Math.max(Math.abs(b)-p.h/2,0));
 }
+// One additional four-module bay between the shop corner and lift.
+function returnHall(x,z,pad=.20){
+  return x>3.19+pad&&x<5.55-pad&&z> -5.78+pad&&z<1.62;
+}
 function canWalk(x,z,filming=false,push=false,ignoreBike=null){
   if(filming&&z>=2.53&&z<=7.5&&x>=-3.9&&x<=3.7)return true;
   const y=-z;
@@ -1472,19 +1477,21 @@ function canWalk(x,z,filming=false,push=false,ignoreBike=null){
     if(x < -8.34)return x>-11.974 && Math.abs(y+1.74)<1.825;
     return Math.abs(z-gate.z)<.565;
   }
-  if(x>4.51){
-    if(x>5.24)return x<6.68 && Math.abs(y+1.745)<.697;
+  if(returnHall(x,z))return true;
+  if(x>4.51+liftSetback){
+    if(x>5.24+liftSetback)return x<6.68+liftSetback && Math.abs(y+1.745)<.697;
     return doors.lift>.87 && Math.abs(y+1.745)<.314;
   }
   if(y < -2.68 || y>catalog.north.y-.16)return false;
   if(y>catalog.boardWall.y-.05&&x<catalog.angleWall.x+.176+Math.max(0,Math.min(.20,(4.866-y)*.392)))return false;
   if(y>0 && ['boardWall','angleWall'].some(k=>distanceTo(catalog[k],x,y)<.146))return false;
-  if(x>3.77 && (y>-.84||y< -2.54))return false;
+  if(x>3.77+liftSetback && (y>-.84||y< -2.54))return false;
   if(y>-.29 && (x<catalog.west.x+.185||x>catalog.east.x-.20))return false;
   if(y<.25&&y>-.29&&(x< -1.75||x>1.56))return false;
   return !items.some(p=>!p.actor&&!p.small&&(p===office?Math.hypot(x-visibleChair.x,y-visibleChair.y)-office.w/2:distanceTo(p,x,y))<.135);
 }
-function streetLevel(z){
+function streetLevel(z,x=0){
+  if(x>3.1)return -.25;
   if(!treads.length)return -.25*T.MathUtils.smoothstep(z,.165,.58);
   let level=0;
   for(let i=0;i<treads.length;i++){
@@ -1499,7 +1506,7 @@ function relocate(p,x,y,r){
   const oldAngle=p.r;
   p.r=((Math.round(r)%360)+360)%360;
   const clamp=T.MathUtils.clamp;
-  if(p.actor){p.x=clamp(x,-11.97,6.68);p.y=clamp(y,-3.56,7.3);return}
+  if(p.actor){p.x=clamp(x,-11.97,6.68+liftSetback);p.y=clamp(y,-3.56,7.3);return}
   if(p.wall){
     if(p.id==='north'){p.y=clamp(y,5.85,7.46);p.r=0}
     else if(p.id==='west'||p.id==='east'){p.x=clamp(x,p.x0-.52,p.x0+.52);p.r=0}
@@ -1705,6 +1712,77 @@ async function main() {
     sceneData=new Uint8Array(await backup.arrayBuffer());
   }
   const geometry=await model(sceneData);
+  // Retain the original cab, call controls, door leaves and materials as a unit.
+  for(const o of geometry.children){
+    const n=o.name;
+    if(/^Market lift · |^Market facade (pillar|return)/.test(n)||
+       /^(Forked tile|Fractured glaze|Grime at edge|Tile glaze)/.test(n)&&o.position.x>4.8)
+      o.position.x+=liftSetback;
+    if(/^(Adjacent market bay|Adjacent market · base|Market facade tiles)/.test(n)
+        &&new T.Box3().setFromObject(o).min.x>1.9){
+      o.position.x=2.12+(o.position.x-2.12)*.5;
+      o.scale.x*=.5;
+    }
+  }
+  const hall=new T.Group();hall.name='Market return hall';geometry.add(hall);
+  const finish=(color,roughness=.65)=>new T.MeshStandardMaterial({color,roughness});
+  function ceramic(color,w,h,rough){
+    const tile=document.createElement('canvas');tile.width=tile.height=128;
+    const c=tile.getContext('2d');c.fillStyle=color;c.fillRect(0,0,128,128);
+    c.strokeStyle='#847b6b';c.lineWidth=2;c.strokeRect(0,0,128,128);
+    c.strokeStyle='#fff7dc';c.lineWidth=1;c.strokeRect(2,2,124,124);
+    for(let j=0;j<1900;j++){c.fillStyle=j%2?'#36220a12':'#fffaea19';c.fillRect(j*67%127,j*j*17%127,2,2)}
+    const map=new T.CanvasTexture(tile);map.colorSpace=T.SRGBColorSpace;
+    map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(w,h);
+    const m=finish(0xffffff,rough);m.map=map;return m
+  }
+  const wall=ceramic('#d3cbb2',1,16,.44),floor=ceramic('#aa9376',8,20,.52);
+  const trim=finish(0x82796a),paint=finish(0xd9d4c8),yellow=finish(0xe5b731);
+  const unit=new T.BoxGeometry();
+  function block(x,y,z,w,h,d,m){
+    const b=new T.Mesh(unit,m);b.scale.set(w,h,d);b.position.set(x,y,z);
+    b.castShadow=b.receiveShadow=true;hall.add(b);return b
+  }
+  wall.map.repeat.set(24,15);
+  for(const x of [3.09,5.65]){
+    block(x,1.58,-2.93,5.92,3.66,.20,wall).rotation.y=Math.PI/2;
+    block(x,-.12,-2.93,.23,.26,5.92,trim);
+    block(x,2.89,-2.93,.247,.056,5.92,trim)
+  }
+  // Continue the shop's scanned tile finish along both legs of the turn.
+  const paving=geometry.getObjectByName('Market passage quarry tiles')?.children[0]?.material;
+  function pave(x,z,w,d,across){
+    if(!paving?.map)return;
+    const mat=paving.clone();mat.map=paving.map.clone();
+    mat.map.wrapS=mat.map.wrapT=T.RepeatWrapping;
+    mat.map.repeat.set(w/8.2,d/2.91);mat.map.needsUpdate=true;
+    const tile=new T.Mesh(new T.PlaneGeometry(w,d),mat);
+    tile.rotation.set(-Math.PI/2,across?Math.PI/2:0,0,'YXZ');
+    tile.position.set(x,-.248,z);tile.receiveShadow=true;hall.add(tile)
+  }
+  block(4.37,-.333,-2.89,2.43,.166,5.85,floor);
+  pave(4.37,-2.886,5.838,2.40,true);
+  pave(4.804,1.48,liftSetback,2.91,false);
+  block(3.187,1.565,.024,.07,3.65,.126,trim);
+  for(let i=0;i<18;i++){
+    const z=1.419-i*.352;
+    block(4.224,-.237,z,.331,.018,.346,yellow);
+    for(let j=-2;j<=2;j++)block(4.224+j*.062,-.225,z,.029,.012,.295,yellow)
+  }
+  block(4.37,3.466,-2.92,2.6,.12,5.9,paint);
+  block(4.37,1.58,-5.87,2.45,3.66,.18,trim);
+  for(let i=0;i<32;i++)block(4.37,-.16+.092*i,-5.75,2.31,.087,.063,trim);
+  block(4.804,-.336,1.47,liftSetback,.172,2.91,ceramic('#ae987b',5,10,.52));
+  block(4.804,3.466,1.54,liftSetback,.12,3.17,paint);
+  block(4.8,1.58,3.01,liftSetback,3.66,.16,paint);
+  for(let i=0;i<4;i++){
+    block(4.224+i*.352,-.237,1.8,.346,.018,.331,yellow);
+    for(let j=-2;j<=2;j++)block(4.224+i*.352,-.225,1.8+j*.062,.295,.012,.029,yellow)
+  }
+  const tube=new T.MeshBasicMaterial({color:0xfffee6});
+  for(const z of [-1.26,-4.22]){
+    block(4.37,3.34,z,1.41,.14,.19,trim);block(4.37,3.26,z,1.34,.05,.122,tube)
+  }
   sceneData=null;
   scene.add(geometry);findTreads(geometry);
   // Roll about the line through the tyre contact patches. The GIANT's
@@ -1776,9 +1854,9 @@ async function main() {
       }
     }
     for(const a of boxes){
-      add('west',-7.98-a.x+a.rx);add('east',a.x+a.rx-4.36);
+      add('west',-7.98-a.x+a.rx);add('east',a.x+a.rx-4.36-liftSetback);
       add('shop',.38-a.z+a.rz);add('rail',a.z+a.rz-2.836);
-      if(a.x+a.rx>3.76)add('lift',Math.max(.82-a.z+a.rz,a.z+a.rz-2.61));
+      if(a.x+a.rx>3.76+liftSetback)add('lift',Math.max(.82-a.z+a.rz,a.z+a.rz-2.61));
     }
     for(const {display:b} of roadBikes.values()){
       if(b.kind===q.kind||Math.abs(q.x-b.x)>2.5||Math.abs(q.z-b.z)>2.5)continue;
@@ -1852,7 +1930,7 @@ async function main() {
   function exitSide(q,preferred){
     for(const side of [preferred,-preferred]){
       const [x,z]=standBeside(q,side);
-      if(z>.39&&z<2.63&&x> -7.85&&x<4.27&&canWalk(x,z,false,false,q.kind))return side;
+      if(z>.39&&z<2.63&&x> -7.85&&x<4.27+liftSetback&&canWalk(x,z,false,false,q.kind))return side;
     }
     return 0;
   }
@@ -3990,7 +4068,7 @@ async function main() {
       b.addEventListener(type, () => keys.delete(b.dataset.key));
     b.addEventListener('click', event => {
       if (event.detail !== 0 || !['q','e','c'].includes(b.dataset.key)) return;
-      camera.position.y = T.MathUtils.clamp(camera.position.y+(b.dataset.key === 'e' ? .15 : -.15),.055+streetLevel(camera.position.z),12);
+      camera.position.y = T.MathUtils.clamp(camera.position.y+(b.dataset.key === 'e' ? .15 : -.15),.055+streetLevel(camera.position.z,camera.position.x),12);
       dirty = true;
     });
   });
@@ -4004,13 +4082,13 @@ async function main() {
       swinging.push({o,s,x:o.position.x,z:o.position.z,q:o.quaternion.clone()});
     }
   }
-  const outerPanel=new T.Vector3(4.68,1.173,2.34),innerPanel=new T.Vector3(5.10,1.08,1.125);
+  const outerPanel=new T.Vector3(4.68+liftSetback,1.173,2.34),innerPanel=new T.Vector3(5.10+liftSetback,1.08,1.125);
   const liftKeys=geometry.children.filter(o=>/^Market lift · (push button|call light|chevron|inner open)/.test(o.name)).map(obj=>{
     const mats=[];
     obj.traverse(m=>{if(m.isMesh){m.material=m.material.clone();mats.push([m.material,m.material.emissive.clone(),m.material.emissiveIntensity])}});
     return {obj,x:obj.position.x,inner:obj.name.includes('inner'),mats};
   });
-  const liftTarget=()=>camera.position.x>5.08?innerPanel:outerPanel;
+  const liftTarget=()=>camera.position.x>5.08+liftSetback?innerPanel:outerPanel;
   function nearLift(){
     return !!player&&!overview&&!studioOn&&near(liftTarget(),1.6);
   }
@@ -4026,11 +4104,11 @@ async function main() {
       if(dir.length()>.53){
         dir.x=(pressedInside?1:-1)*Math.max(.24,Math.abs(dir.x));
         const end=goal.clone().add(dir.setLength(.49));
-        if(pressedInside)end.x=Math.max(end.x,5.35);
-        else end.x=Math.min(end.x,4.45);
+        if(pressedInside)end.x=Math.max(end.x,5.35+liftSetback);
+        else end.x=Math.min(end.x,4.45+liftSetback);
         const path=[];
-        if(pressedInside&&start.x<5.28)path.push(new T.Vector3(5.3,start.y,1.745));
-        if(!pressedInside&&start.x>4.51)path.push(new T.Vector3(4.46,start.y,1.745));
+        if(pressedInside&&start.x<5.28+liftSetback)path.push(new T.Vector3(5.3+liftSetback,start.y,1.745));
+        if(!pressedInside&&start.x>4.51+liftSetback)path.push(new T.Vector3(4.46+liftSetback,start.y,1.745));
         path.push(end);
         if(path.every(v=>canWalk(v.x,v.z)))approach=path;
       }
@@ -4095,9 +4173,9 @@ async function main() {
   function stepDoors(dt){
     liftFeedback(dt);panelLight();
     const {x,z}=camera.position;
-    const inside=x>5.08,near=nearLift()&&!nearTree();
+    const inside=x>5.08+liftSetback,near=nearLift()&&!nearTree();
     liftAction.hidden=!near;
-    const inGap=x>4.39&&x<5.47&&Math.abs(z-1.745)<.56;
+    const inGap=x>4.39+liftSetback&&x<5.47+liftSetback&&Math.abs(z-1.745)<.56;
     doors.hold=Math.max(0,doors.hold-dt);
     if(inGap&&doors.lift>.78)doors.hold=Math.max(doors.hold,2);
     const l=T.MathUtils.clamp(doors.lift+dt*(doors.hold>0?.91:-.72),0,1);
@@ -6237,7 +6315,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     renderer.setViewport(0,0,a/ratio,b/ratio);
     if(performer){
       const {view,p,value}=performer;view.aspect=cineCam.aspect;view.updateProjectionMatrix();
-      view.position.set(value.x,1.44+streetLevel(-value.y),-value.y);
+      view.position.set(value.x,1.44+streetLevel(-value.y,value.x),-value.y);
       $('lensRead').textContent=(movement||countdown?'第三身 · ':'試位 · ')+p.name;
       renderCamera(followActor(p,view));
     }else renderCamera(cineCam);
@@ -6395,7 +6473,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     for(const radius of [.56,.72,.91])for(const turn of [0,35,-35,70,-70,100,-100,145,-145,180]){
       const a=rad(yaw+turn),x=c.x+radius*Math.sin(a),z=-c.y+radius*Math.cos(a);
       if(!canWalk(x,z)||Math.hypot(x-c.x,z+c.y)<.45||cast.some(p=>p!==rider&&Math.hypot(x-p.x,z+p.y)<.36))continue;
-      return new T.Vector3(x,1.44+streetLevel(z),z);
+      return new T.Vector3(x,1.44+streetLevel(z,x),z);
     }
     return safeSpot(pos(c.x,c.y,1.44));
   }
@@ -6487,7 +6565,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       add(id,s,1.5,id==='ledge'?.19:0);
     }
     if(!holder)add('take',waterPoint(),1.35,dir.y<-.25?-.18:.19);
-    const panel=at.x>5.08?innerPanel:outerPanel;
+    const panel=at.x>5.08+liftSetback?innerPanel:outerPanel;
     add('lift',panel,1.6,-1);
     if(treeGroup.visible){
       const v=treeGroup.position.clone();v.y=1.2;
@@ -6660,7 +6738,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       if(festive&&seasonTree)festiveLit=!festiveLit;else tree.lit=!tree.lit;
       treeLights(0);
     }else if(id==='lift'){
-      pressedInside=at.x>5.08;pressOwner=null;approach=null;pressTime=.001;
+      pressedInside=at.x>5.08+liftSetback;pressOwner=null;approach=null;pressTime=.001;
       const b=pressedInside?innerPanel:outerPanel;
       v.r=T.MathUtils.radToDeg(Math.atan2(b.x-v.x,b.z+v.y));v.button=b.toArray();v.push=.001;
     }else if(id==='take'||id==='drop'){
@@ -6764,7 +6842,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     if(player){letGo(player);if(player.ride)player.ride={...player.ride,speed:0};placeActor(player)}
     player=p;walking.speed=0;gait=0;stride=0;keys.clear();releaseStick();details.value='';
     if(player){
-      const v=p.ride?pos(p.x,p.y,1.44+streetLevel(-p.y)):p.seat?pos(p.x,p.y,p.seat==='ledge'?.81:p.seat==='chair'?1.09:1.25):safeSpot(pos(p.x,p.y,1.44+streetLevel(-p.y)));
+      const v=p.ride?pos(p.x,p.y,1.44+streetLevel(-p.y,p.x)):p.seat?pos(p.x,p.y,p.seat==='ledge'?.81:p.seat==='chair'?1.09:1.25):safeSpot(pos(p.x,p.y,1.44+streetLevel(-p.y,p.x)));
       p.x=v.x;p.y=-v.z;camera.position.copy(v);
       camera.rotation.set(-.12,p.ride?p.ride.a-Math.PI/2:p.seat?rad(p.r):0,0,'YXZ');
       standardFov=59;caption.textContent=p.name;
@@ -6849,7 +6927,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     Object.assign(walking,{x:p.x,y:p.y,r:p.r,stride,gait});
     locomotion(walking,p,camera.rotation.y,dt);
     const {x,y,r}=walking;
-    camera.position.y+=streetLevel(-y)-streetLevel(camera.position.z);
+    camera.position.y+=streetLevel(-y,x)-streetLevel(camera.position.z,camera.position.x);
     camera.position.x=p.x=x;camera.position.z=-(p.y=y);p.r=r;
     stride=walking.stride%1;gait=walking.gait;
     placeActor(p,stride,gait);
@@ -6865,13 +6943,13 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     const target=camera.position.clone();target.y-=actor.sit?.37:.44;
     let dist=(camera.aspect<1?1.68:2.08)*Math.cos(pitch);
     // Keep the boom on the near side of the corridor wall.
-    if(dz>0&&target.z<2.83&&target.x>-7.7&&target.x<4.5)dist=Math.min(dist,(2.83-target.z)/dz);
+    if(dz>0&&target.z<2.83&&target.x>-7.7&&target.x<4.5+liftSetback)dist=Math.min(dist,(2.83-target.z)/dz);
     // Shorten the orbit at walls and bring the lens above the shoulder
     // when backing into a corner, without removing anyone from the scene.
-    if(target.z<.28){
+    if(target.z<.28||target.x>1.18){
       for(let d=.12;d<=dist;d+=.06){
         const x=target.x+dx*d,z=target.z+dz*d;
-        if(z<0&&(x<catalog.west.x+.12||x>catalog.east.x-.12||-z>catalog.north.y-.12||
+        if(!returnHall(x,z,.08)&&z<.12&&(x<catalog.west.x+.12||x>catalog.east.x-.12||-z>catalog.north.y-.12||
           (x<catalog.angleWall.x+.08&&-z>catalog.boardWall.y-.1))){
           dist=Math.max(.1,d-.08);break;
         }
@@ -6891,9 +6969,10 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     if(target.x+Math.max(0,dx*dist)>4.43){
       for(let d=.06;d<=dist;d+=.04){
         const x=target.x+dx*d,z=target.z+dz*d;
-        if((x>4.62&&x<5.19&&(Math.abs(z-1.745)>.38||doors.lift<.87))||
-          (x>=5.19&&(x>6.79||Math.abs(z-1.745)>.82))||
-          (x>3.77&&x<=4.62&&(z<.8||z>2.65))){
+        if(returnHall(x,z,.08))continue;
+        if((x>4.62+liftSetback&&x<5.19+liftSetback&&(Math.abs(z-1.745)>.38||doors.lift<.87))||
+          (x>=5.19+liftSetback&&(x>6.79+liftSetback||Math.abs(z-1.745)>.82))||
+          (x>3.77+liftSetback&&x<=4.62+liftSetback&&(z<.8||z>2.65))){
           dist=Math.max(.04,d-.05);break;
         }
       }
@@ -6912,9 +6991,9 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       boomLift=Math.max(boomLift,rise*Math.min(2.18,(p.sit?.68:1.08)*dist/Math.max(.3,along)));
     }
     third.position.set(target.x+dx*dist,target.y-Math.tan(pitch)*dist+boomLift,target.z+dz*dist);
-    third.position.y=Math.max(streetLevel(third.position.z)+.10,third.position.y);
+    third.position.y=Math.max(streetLevel(third.position.z,third.position.x)+.10,third.position.y);
     if(dist<.95)third.position.y+=1.14*(1-T.MathUtils.smoothstep(dist,.2,.95));
-    if(third.position.x>4.62)third.position.y=Math.min(1.87,third.position.y);
+    if(third.position.x>4.62+liftSetback)third.position.y=Math.min(1.87,third.position.y);
     third.lookAt(target);return third;
   }
 
@@ -7321,7 +7400,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       walkReturn=at.lengthSq()>1e-8?{at,forward:camera.getWorldDirection(new T.Vector3()),eye:lens.position.clone(),dir:lens.getWorldDirection(new T.Vector3()),fov:standardFov,label:overview?'步行':caption.textContent}:null;
       if(walkReturn){
         const {dir,eye}=walkReturn,z=player?-player.y:at.z;
-        const actor={x:player?.x??at.x,y:streetLevel(z),z};
+        const actor={x:player?.x??at.x,y:streetLevel(z,player?.x??at.x),z};
         const view={x:eye.x,y:eye.y,z:eye.z,pan:Math.atan2(dir.x,-dir.z),tilt:Math.asin(T.MathUtils.clamp(dir.y,-1,1)),mm:10.125/Math.tan(lens.fov*Math.PI/360)};
         walkReturn.entry=cameraOrigin(actor,overview?null:view,{range:1.8,pan:view.pan});
         walkReturn.state=sceneState();
@@ -10139,7 +10218,7 @@ function photoDestination(nav, FileType=File){
     to.push(worldState());const v=from.pop();
     restoreBikes(v.bikes);Object.assign(office,v.office);showChair();
     cast.forEach((p,i)=>{Object.assign(p,v.people[i]);placeActor(p)});
-    if(player)camera.position.set(player.x,1.44+streetLevel(-player.y),-player.y);
+    if(player)camera.position.set(player.x,1.44+streetLevel(-player.y,player.x),-player.y);
     tree.lit=v.treeLit;season(v.festive,v.festiveLit,v.seasonTree);treeLights(0);
     setLighting(v.lights);airWanted=v.air;playAir(v.air);playerUI();dirty=true;
     notifyShot(forward?'已重做':'已復原');
@@ -10271,12 +10350,12 @@ function photoDestination(nav, FileType=File){
       if (pushStep(camera,x+move.x,z,live)) camera.position.x += move.x;
       if (pushStep(camera,camera.position.x,z+move.z,live)) camera.position.z += move.z;
       const heightStep = Number(keys.has('e'))-Number(keys.has(live?'q':'c'));
-      const floor=streetLevel(camera.position.z);
-      camera.position.y=T.MathUtils.clamp(y+floor-streetLevel(z)+dt*(keys.has("shift")?3:1.25)*heightStep,.055+floor,12+floor);
+      const floor=streetLevel(camera.position.z,camera.position.x);
+      camera.position.y=T.MathUtils.clamp(y+floor-streetLevel(z,x)+dt*(keys.has("shift")?3:1.25)*heightStep,.055+floor,12+floor);
       if (camera.position.z !== z || camera.position.x !== x) {
         details.value = '';
         const depth = -camera.position.z;
-        caption.textContent = camera.position.x>5.05?'𨋢廂':camera.position.x< -8.1?'方形房間':depth<0 ? '街市走廊' : depth<1 ? '門口' : depth<3.1 ? '凍櫃通道' : '舖尾';
+        caption.textContent = camera.position.x>5.05+liftSetback?'𨋢廂':camera.position.x< -8.1?'方形房間':depth<0 ? '街市走廊' : depth<1 ? '門口' : depth<3.1 ? '凍櫃通道' : '舖尾';
         document.querySelector('[data-view][aria-pressed="true"]')?.setAttribute('aria-pressed','false');
       }
       if(live){alt.value=camera.position.y;$('altValue').textContent=camera.position.y.toFixed(2)+' m'}
