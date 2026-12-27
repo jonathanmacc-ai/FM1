@@ -716,7 +716,38 @@ function refineSurface(g){
   }
   g.setIndex(new T.BufferAttribute(tri,1));g.normalizeNormals();
 }
+// The scan assigned some chino triangles to the striped shirt. Move the
+// connected side patches back without touching either animated sleeve.
+function tailorHem(source){
+  let top,pants;
+  source.traverse(o=>{
+    if(o.material?.name.includes('Striped pique'))top=o.geometry;
+    if(o.material?.name.includes('Cotton chinos'))pants=o.geometry;
+  });
+  if(!top?.attributes.sleeve||!pants)return;
+  const {position:p,sleeve}=top.attributes,ix=top.index.array;
+  const keep=[],append=[],extra=[],ids=new Map();
+  function remap(i){
+    if(!ids.has(i))ids.set(i,pants.attributes.position.count+extra.push(i)-1);
+    return ids.get(i);
+  }
+  for(let i=0;i<ix.length;i+=3){
+    const a=ix[i],b=ix[i+1],c=ix[i+2];
+    if(Math.max(sleeve.getX(a),sleeve.getX(b),sleeve.getX(c))<64&&
+      (p.getY(a)+p.getY(b)+p.getY(c))/3<.895)append.push(remap(a),remap(b),remap(c));
+    else keep.push(a,b,c);
+  }
+  for(const [name,attr] of Object.entries(pants.attributes)){
+    const n=attr.itemSize,out=new attr.array.constructor((attr.count+extra.length)*n);
+    out.set(attr.array);
+    extra.forEach((id,i)=>out.set(top.attributes[name].array.subarray(id*n,id*n+n),(attr.count+i)*n));
+    pants.setAttribute(name,new T.BufferAttribute(out,n,attr.normalized));
+  }
+  top.setIndex(keep);
+  pants.setIndex([...pants.index.array,...append]);
+}
 function rigActor(source,index){
+  if(index===1)tailorHem(source);
   const visual=new T.Group(),bones=[],size=index===1?.954:1;
   function joint(parent,x,y,z=0){
     const b=new T.Bone();b.position.set(x*size,y*size,z);
@@ -807,6 +838,18 @@ function rigActor(source,index){
     const shirt=/knit|flannel|hoodie/i.test(o.material.name);
     const cloth=shirt||bag||/cotton|denim/i.test(o.material.name);
     const material=strands?flowingTips(o.material,sway):cloth?garment(o.material,bag,shirt):o.material;
+    // The top 2 cm of Zoe's trouser mesh is actually the folded green hem.
+    // Dye by bind height so the join stays put when she bends or sits.
+    if(index===1&&/Cotton chinos/i.test(material.name)){
+      const dye=new T.BufferAttribute(new Float32Array(a.count*3),3);
+      const hem=new T.Color(.028,.171,.048),color=new T.Color();
+      for(let i=0;i<a.count;i++){
+        const t=smooth(a.getY(i),.875,.882);
+        color.copy(material.color).lerp(hem,t);
+        dye.setXYZ(i,color.r,color.g,color.b);
+      }
+      material.vertexColors=true;material.color.setRGB(1,1,1);geo.setAttribute('color',dye);
+    }
     const mesh=new T.SkinnedMesh(geo,material);mesh.bind(skeleton,new T.Matrix4());
     mesh.castShadow=true;mesh.frustumCulled=false;visual.add(mesh);
   });
