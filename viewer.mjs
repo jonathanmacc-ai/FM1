@@ -3253,7 +3253,7 @@ async function main() {
   };
   function resetFrames(){
     frames=[];focusKeys=[];focusSelection.clear();
-    draftCamera={at:0,u:0,eye:initialPins[0].clone(),aim:initialPins[2].clone(),wait:0,bank:0,mm:24,manual:false};
+    draftCamera={at:0,u:0,keyEase:'flow',eye:initialPins[0].clone(),aim:initialPins[2].clone(),wait:0,bank:0,mm:24,manual:false};
     activeKey=0;seek=null;
     syncFrame();
   }
@@ -3442,7 +3442,7 @@ async function main() {
     const f=sampleCamera(seek),a=frames[f.i],b=frames[f.i+1],time=seek*timeline();
     if(time<frames[0].at){
       activeKey=0;
-      frames.unshift({...f,u:time/motionTime(),wait:0});
+      frames.unshift({...f,u:time/motionTime(),wait:0,keyEase:'flow'});
       syncFrame();pinSelect(0);return true;
     }
     let dt=time-a.at-a.wait,wait=0;
@@ -3452,7 +3452,7 @@ async function main() {
     if(dt>0&&b&&(b.at-time)<.001)return false;
     const u=a.u+dt/motionTime();
     activeKey=f.i+1;
-    frames.splice(activeKey,0,{...f,u,wait});
+    frames.splice(activeKey,0,{...f,u,wait,keyEase:'flow'});
     syncFrame();pinSelect(0);return true;
   }
   $('keyToggle').onclick=()=>$(keyAt(positionTime())<0?'addKey':'removeKey').click();
@@ -3630,6 +3630,58 @@ async function main() {
     $('addKey').disabled=cameraBlocked();
     dirty=true;
   }
+  // BEGIN PostOfficeCam/flow.mjs
+  // PostOfficeCam · time-based XYZ through keys. Coordinates are plain {x,y,z}.
+  // Units are world units and seconds. Pass null for an endpoint without a neighbour.
+  function flowPoint(prev,a,b,next,before,span,after,t,left,right,bounds=null) {
+    const axes=['x','y','z'], width=.32, k=width/2;
+    const delta=axes.map(axis=>b[axis]-a[axis]);
+    // A shared *vector* in units/second keeps perpendicular moves connected.
+    // The harmonic mean favours the slower leg. A near U-turn fades to rest.
+    function join(p,q,r,dt0,dt1) {
+      const zero=[0,0,0];
+      if(!(dt0>1e-8&&dt1>1e-8))return zero;
+      const u=axes.map(axis=>q[axis]-p[axis]),v=axes.map(axis=>r[axis]-q[axis]);
+      const l=Math.hypot(...u),m=Math.hypot(...v);
+      if(Math.min(l,m)<1e-8)return zero;
+      const speed=Math.min(2/(dt0/l+dt1/m),1.35*Math.min(l/dt0,m/dt1));
+      const tangent=u.map((x,i)=>.5*speed*(x/l+v[i]/m));
+      // Both adjacent virtual control points must fit within the camera limits.
+      // Limit the same tangent on both sides, never clip a frame in mid-flight.
+      if(bounds)axes.forEach((axis,i)=>{
+        const range=bounds[axis],z=q[axis];
+        if(!range||z<range[0]||z>range[1])return;
+        const lo=Math.max((range[0]-z)/(k*dt1),(z-range[1])/(k*dt0));
+        const hi=Math.min((range[1]-z)/(k*dt1),(z-range[0])/(k*dt0));
+        tangent[i]=Math.max(lo,Math.min(hi,tangent[i]));
+      });
+      return tangent;
+    }
+    const first=prev?join(prev,a,b,before,span).map(n=>n*span):delta.map(n=>n*left);
+    const last=next?join(a,b,next,span,after).map(n=>n*span):delta.map(n=>n*right);
+    // Integrate a smoothstep velocity ramp into and out of a steady cruise.
+    // Speed and acceleration match at both joins, including unequal key times.
+    function area(x) {
+      const s=x/width;
+      return s>=1?x-k:width*s*s*s*(1-.5*s);
+    }
+    const h=area(t),j=t<=1-width?0:t+area(1-t)-(1-k);
+    const cruise=(h-j)/(1-width);
+    const point={};
+    axes.forEach((axis,i)=>{
+      point[axis]=a[axis]+cruise*delta[i]+(t-h-k*cruise)*first[i]+(j-k*cruise)*last[i];
+    });
+    // The curve lies inside the hull of its four control points.
+    const top=Math.max(a.y,b.y,a.y+k*first[1],b.y-k*last[1]);
+    return {point,top};
+  }
+
+  // The optional crane lift must introduce neither velocity nor acceleration at a key.
+  function flowLift(t,horizontal,headroom) {
+    return Math.min(.48,.24*horizontal,Math.max(0,headroom))*(4*t*(1-t))**3;
+  }
+  // END PostOfficeCam/flow.mjs
+  const cameraBounds={x:[-11.91,6.6],y:[.055,12],z:[-7.2,7.5]};
   // Integrate a smoothstep velocity ramp, with a short constant-speed middle.
   // Its first and last accelerations are zero, including at the two joins.
   function rampArea(t){
@@ -3689,16 +3741,30 @@ async function main() {
       return T.MathUtils.lerp(x,y,cameraBlend(v,l,r));
     }
     const vector=k=>new T.Vector3(mix(f=>f[k].x),mix(f=>f[k].y),mix(f=>f[k].z));
-    const eye=vector('eye'),aim=vector('aim');
+    // Share a single spatial tangent across a change of axis. Scalar lens
+    // channels keep their monotone interpolation and independent focus track.
+    const through=!!(prev||next);
+    const path=(read,bounds)=>flowPoint(prev&&read(prev),read(a),read(b),next&&read(next),
+      before,span,after,v,left,right,bounds);
+    const motion=through?path(k=>k.eye,cameraBounds):null;
+    const eye=motion?new T.Vector3().copy(motion.point):vector('eye');
+    const aim=through?new T.Vector3().copy(path(k=>k.aim).point):vector('aim');
     if((source?.rig??rig.value)==='crane'){
-      const arc=Math.min(.48,.24*Math.hypot(a.eye.x-b.eye.x,a.eye.z-b.eye.z),Math.max(0,12-Math.max(a.eye.y,b.eye.y)));
-      eye.y+=arc*Math.sin(Math.PI*u);
+      const distance=Math.hypot(a.eye.x-b.eye.x,a.eye.z-b.eye.z);
+      eye.y+=through?flowLift(v,distance,12-motion.top):
+        Math.min(.48,.24*distance,Math.max(0,12-Math.max(a.eye.y,b.eye.y)))*Math.sin(Math.PI*u);
     }
     const f={eye,aim,i,keyEase:start,aperture:mix(k=>k.aperture??2.8),
       focus:a.focus&&b.focus?mix(k=>k.focus||0):a.focus,bank:mix(k=>k.bank),mm:mix(k=>k.mm),manual:false};
     if(a.manual||b.manual){
       const r=mix(k=>k.eye.distanceTo(k.aim));
-      f.manual=true;f.yaw=mix(k=>angles(k)[0]);f.pitch=mix(k=>angles(k)[1]);
+      f.manual=true;
+      if(through){
+        const turn=path(k=>{const [x,y]=angles(k);return {x,y,z:0}}).point;
+        f.yaw=turn.x;f.pitch=turn.y;
+      }else{
+        f.yaw=mix(k=>angles(k)[0]);f.pitch=mix(k=>angles(k)[1]);
+      }
       aim.copy(anglePoint(eye,f.yaw,f.pitch,Math.max(.01,r)));
     }
     return f;
@@ -3723,7 +3789,7 @@ async function main() {
     if(playing||cameraBlocked())return;groupReset();if(selectedEvent)arm(null);
     if(!frames.length){
       const u=seek??0;
-      frames.push({...copyPose(draftCamera),u,at:u*motionTime()});
+      frames.push({...copyPose(draftCamera),u,at:u*motionTime(),keyEase:'flow'});
       activeKey=0;syncFrame();pinSelect(0);return;
     }
     if(seek!==null&&keyAt(positionTime())<0){insertHere();return}
@@ -3745,7 +3811,7 @@ async function main() {
       const at=seek===null?-1:(seek*timeline()-f.at-f.wait);
       u=f.u+(at>=.04&&at<=span-.04?at:span/2)/motionTime();
     }
-    frames.splice(activeKey,0,{...f,u,eye:f.eye.clone(),aim:f.aim.clone(),wait:0});
+    frames.splice(activeKey,0,{...f,u,eye:f.eye.clone(),aim:f.aim.clone(),wait:0,keyEase:'flow'});
     syncFrame();pinSelect(0);
   };
   $('removeKey').onclick=()=>deleteFrame(keyAt(positionTime()));
@@ -3816,7 +3882,7 @@ async function main() {
     hold.disabled=playing||!frames.length;seg.disabled=playing||frames.length<2;
     easeMenu.disabled=playing||!frames.length||!!selectedEvent;
     easeMenu.value=frames[activeKey]?.keyEase??'both';
-    easeMenu.title=frames.length?(keyGroup.size>1?keyGroup.size+' 粒關鍵幀':'K'+(activeKey+1))+' · 慢入減速到達，慢出柔和起步，順滑通過可連續移動':'請先加關鍵幀';
+    easeMenu.title=frames.length?(keyGroup.size>1?keyGroup.size+' 粒關鍵幀':'K'+(activeKey+1))+' · 慢入減速到達，慢出柔和起步，順滑通過會連接橫移同升降，停留設 0 秒即可連續運鏡':'請先加關鍵幀';
     rows.style.setProperty('--play',100*t+'%');
     $('keyToggle').textContent=hit<0?'◇ 加幀  =':'◆ 刪幀  −';
     syncClipboard();
@@ -6973,9 +7039,12 @@ async function main() {
     }
   }
   // Keep original recorded takes separate from regenerable storyboard renders.
-  const currentRender=shot=>shot.ready&&(shot.motionVersion===3||
+  // Never reuse a pre-upgrade render for a shot with a through transition.
+  const currentRender=shot=>shot.ready&&(shot.motionVersion===4||
+    (!shot.keys.some((f,i)=>i>0&&i<shot.keys.length-1&&f.keyEase==='flow'&&!f.wait)&&
+    (shot.motionVersion===3||
     !Object.entries(shot.trackFlags||{}).some(([id,v])=>catalog[id]?.actor&&v.off)&&
-    (shot.motionVersion===2||shot.keys.length<2));
+    (shot.motionVersion===2||shot.keys.length<2))));
   const exportIds=new Set();
   let selectionProject=null;
   function pickedShots(){return project.shots.filter(s=>exportIds.has(s.id))}
@@ -7425,7 +7494,7 @@ async function main() {
           await repaint();checkStop();
           try{await storeFile('put',shot.id,blob)}
           catch{clipStore.set(shot.id,blob);memoryOnly=true}
-          shot.ready=true;shot.motionVersion=3;await persist();
+          shot.ready=true;shot.motionVersion=4;await persist();
         }
         if(mode==='one'||mode==='zip'){
           await repaint();checkStop();
