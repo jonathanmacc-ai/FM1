@@ -468,34 +468,48 @@ function peaceHand(index,thumb=false){
 // same bones as the body so the watch, cap, lettering and laces follow along.
 // Repeating threads in garment space, independent of the colour atlas and skinning.
 const yarnMaps=new Map();
-function weaveMap(canvas){
-  if(yarnMaps.has(canvas))return yarnMaps.get(canvas);
-  const n=256, data=new Uint8Array(n*n*4);
+// The same bind-space weave is used for the moving costume and portrait stills.
+function fabricKind(name,bag=false){
+  return bag?'canvas':/pique/i.test(name)?'pique':/denim|twill|chinos/i.test(name)?'twill':
+    /flannel/i.test(name)?'flannel':/fleece/i.test(name)?'fleece':'cotton';
+}
+function weaveMap(kind){
+  if(yarnMaps.has(kind))return yarnMaps.get(kind);
+  const n=512,data=new Uint8Array(n*n*4),tau=Math.PI*2;
   let seed=3849;
   const noise=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296-.5);
   for(let j=0;j<n;j++)for(let i=0;i<n;i++){
-    const x=i*Math.PI/8,y=j*Math.PI/8;
-    const warp=Math.cos(2*x+.12*Math.sin(y/2)),weft=Math.cos(2*y+.13*Math.sin(x/4));
-    const loop=Math.cos(2*y-1.12*Math.sin(x*2)+.12*Math.sin(x/2));
-    const height=canvas?(warp+weft)*.30+.37*Math.cos(x)*Math.cos(y):.43*warp+.41*loop+.14*weft;
-    const value=128+92*height+noise()*53+12*Math.sin(3*x+5*y);
-    const off=4*(j*n+i);
-    data[off]=data[off+1]=data[off+2]=Math.max(0,Math.min(255,value));
+    const u=i*tau/n,v=j*tau/n;
+    const x=u*16+.14*Math.sin(6*v)+.11*Math.sin(4*u+v),y=v*16+.15*Math.sin(3*u+2*v);
+    const a=Math.cos(2*x),b=Math.cos(2*y),over=Math.cos(x)*Math.cos(y);
+    const knit=.46*a+.42*Math.cos(2*y-1.42*Math.sin(2*x))+.12*b;
+    const fuzz=noise()+.33*Math.sin(73*u+9*v+2*Math.sin(v*41));
+    let h=knit;
+    if(kind==='pique')h=.73*knit+.29*Math.cos(x*.5)*Math.cos(y);
+    if(kind==='canvas')h=.34*(a+b)+.4*over;
+    if(kind==='twill')h=.24*(a+b)+.53*Math.cos(x-y+.29*Math.sin(x+y));
+    if(kind==='flannel')h=.23*(a+b)+.32*over+.23*Math.sin(x-y)+.22*fuzz;
+    if(kind==='fleece')h=.36*knit+.59*fuzz+.12*Math.sin(x*.5+y);
+    const off=4*(j*n+i),grain=.9*Math.sin(4*u+7*v)+.7*Math.sin(7*u-5*v);
+    data[off]=T.MathUtils.clamp(128+86*h+fuzz*42,0,255);
+    data[off+1]=T.MathUtils.clamp(128+grain*39+noise()*64,0,255);
+    data[off+2]=T.MathUtils.clamp(128+fuzz*95-53*h,0,255);
     data[off+3]=255;
   }
   const tex=new T.DataTexture(data,n,n);
   tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.minFilter=T.LinearMipmapLinearFilter;
-  tex.magFilter=T.LinearFilter;tex.generateMipmaps=true;tex.anisotropy=4;tex.needsUpdate=true;
-  yarnMaps.set(canvas,tex);return tex;
+  tex.magFilter=T.LinearFilter;tex.generateMipmaps=true;tex.anisotropy=mobile?2:8;tex.needsUpdate=true;
+  yarnMaps.set(kind,tex);return tex;
 }
 function garment(base,bag,shirt){
   const m=base.clone();
   if(bag)m.color.set(base.name==='Soft nylon'?0x454343:0x373738);
   m.roughness=bag?.78:.91;m.metalness=0;
-  const pitch=bag?22:/pique/i.test(m.name)?31:/twill|denim/i.test(m.name)?44:37;
-  m.customProgramCacheKey=()=>bag?'canvas52':shirt?'jersey52':'pants52';
+  const kind=fabricKind(m.name,bag);
+  const pitch={canvas:12,pique:15,twill:22,flannel:18,fleece:18,cotton:17}[kind];
+  m.customProgramCacheKey=()=>'fiber76-'+kind+'-'+shirt;
   m.onBeforeCompile=shader=>{
-    shader.uniforms.yarn={value:weaveMap(bag)};
+    shader.uniforms.yarn={value:weaveMap(kind)};
     shader.uniforms.pitch={value:pitch};
     const varying='varying vec3 clothP, clothN;\n';
     shader.vertexShader=varying+shader.vertexShader.replace('#include <begin_vertex>',
@@ -505,9 +519,10 @@ function garment(base,bag,shirt){
         vec3 w=pow(abs(normalize(clothN)),vec3(4.));
         w/=max(.001,w.x+w.y+w.z);
         vec3 p=clothP*pitch;
-        float thread=dot(w,vec3(texture2D(yarn,p.zy).r,texture2D(yarn,p.xz).r,texture2D(yarn,p.xy).r))-.502;
-        diffuseColor.rgb*=1.+thread*${bag?'1.32':'.68'};
-        float relief=thread*${bag?'.00078':'.00036'};
+        vec3 fiber=w.x*texture2D(yarn,p.zy).rgb+w.y*texture2D(yarn,p.xz).rgb+w.z*texture2D(yarn,p.xy).rgb-vec3(.502);
+        float thread=fiber.r;
+        diffuseColor.rgb*=1.+thread*${bag?'1.21':'.82'}+.117*fiber.g;
+        float relief=thread*${bag?'.00072':'.00038'}+.00032*fiber.g;
         ${shirt?`
         float y=clothP.y, x=clothP.x;
         float sleeve=smoothstep(.16,.224,abs(x));
@@ -519,6 +534,7 @@ function garment(base,bag,shirt){
         relief+=fold*.00225;
         diffuseColor.rgb*=1.+.072*fold;`:''}
       `)
+      .replace('#include <roughnessmap_fragment>', '\n#include <roughnessmap_fragment>\n roughnessFactor=clamp(roughnessFactor+.19*fiber.b+.055*fiber.g,.52,.99);')
       .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
         vec3 dx=dFdx(-vViewPosition),dy=dFdy(-vViewPosition);
         vec3 ax=cross(dy,normal),ay=cross(normal,dx);
@@ -630,10 +646,17 @@ function addFasteners(source){
 }
 function flowingTips(m,sway){
   const hair=m.clone();
-  hair.customProgramCacheKey=()=>'jonTips52';
+  hair.customProgramCacheKey=()=>'jonTips76';
+  hair.roughness=.64;
   hair.onBeforeCompile=shader=>{
     shader.uniforms.breeze=sway;
-    shader.vertexShader='uniform vec3 breeze;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+    const fibers='varying vec3 hairP;\n';
+    shader.fragmentShader=fibers+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+      float strand=atan(hairP.x+.004,.006-hairP.z)*71.+.9*sin(39.*hairP.y+hairP.x*15.);
+      float fade=1.-smoothstep(.28,1.38,fwidth(strand));
+      diffuseColor.rgb*=.89+fade*(.16*sin(strand)+.09*sin(strand*2.3)+.046*cos(strand*3.9));`);
+    shader.vertexShader=fibers+'uniform vec3 breeze;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      hairP=position;
       float tip=1.-smoothstep(1.47,1.605,position.y);
       float phase=position.x*15.+position.z*13.;
       transformed.x+=tip*tip*(breeze.x+.0016*sin(phase+breeze.z));
@@ -641,6 +664,57 @@ function flowingTips(m,sway){
     `);
   };
   return hair;
+}
+// Move the roots into the lining before rigging. The lower locks remain free.
+function tuckCapHair(geo){
+  const a=geo.attributes.position;
+  for(let i=0;i<a.count;i++){
+    const x=a.getX(i),y=a.getY(i),z=a.getZ(i);
+    const back=T.MathUtils.smoothstep(-z,.005,.086);
+    const t=T.MathUtils.smoothstep(y,1.559-.036*back,1.63-.039*back);
+    const k=1-.32*t;
+    const ear=T.MathUtils.smoothstep(y,1.505,1.602)*T.MathUtils.smoothstep(z,-.076,.022);
+    a.setXYZ(i,(x+.004)*(k-.055*ear)-.004,y,(z-.006)*k+.006-.045*ear);
+  }
+  geo.computeVertexNormals();
+}
+// A shared, curved midpoint for each edge. Freeze open edges at material
+// boundaries to keep the cuffs, collar, face patch and accessories attached.
+function refineSurface(g){
+  const p=g.attributes.position,n=g.attributes.normal,ix=g.index.array;
+  const edges=new Map(),links=[],counts=[],tri=new Uint32Array(ix.length*4);
+  function edge(i,j){
+    const a=Math.min(i,j),b=Math.max(i,j),key=a*p.count+b;
+    let m=edges.get(key);
+    if(m===undefined){m=counts.length;edges.set(key,m);links.push(a,b);counts.push(0)}
+    counts[m]++;return m+p.count;
+  }
+  for(let i=0;i<ix.length;i+=3){
+    const a=ix[i],b=ix[i+1],c=ix[i+2],d=edge(a,b),e=edge(b,c),f=edge(c,a);
+    tri.set([a,d,f,d,b,e,f,e,c,d,e,f],i*4);
+  }
+  const total=p.count+counts.length;
+  for(const [key,attr] of Object.entries(g.attributes)){
+    const size=attr.itemSize,arr=attr.array,out=new arr.constructor(total*size);
+    out.set(arr);
+    for(let m=0;m<counts.length;m++){
+      const a=links[m*2]*size,b=links[m*2+1]*size,k=(p.count+m)*size;
+      for(let j=0;j<size;j++)out[k+j]=(arr[a+j]+arr[b+j])*.5;
+    }
+    g.setAttribute(key,new T.BufferAttribute(out,size,attr.normalized));
+  }
+  const q=g.attributes.position,delta=new T.Vector3(),na=new T.Vector3(),nb=new T.Vector3(),mid=new T.Vector3();
+  for(let m=0;m<counts.length;m++){
+    if(counts[m]!==2)continue;
+    const a=links[2*m],b=links[2*m+1];
+    na.fromBufferAttribute(n,a);nb.fromBufferAttribute(n,b);
+    if(na.dot(nb)<.67)continue;
+    delta.fromBufferAttribute(p,b).sub(mid.fromBufferAttribute(p,a));
+    mid.fromBufferAttribute(q,p.count+m);
+    const offset=na.multiplyScalar(-delta.dot(na)).addScaledVector(nb,delta.dot(nb)).multiplyScalar(.105).clampLength(0,.0014);
+    mid.add(offset);q.setXYZ(p.count+m,mid.x,mid.y,mid.z);
+  }
+  g.setIndex(new T.BufferAttribute(tri,1));g.normalizeNormals();
 }
 function rigActor(source,index){
   const visual=new T.Group(),bones=[],size=index===1?.954:1;
@@ -676,11 +750,15 @@ function rigActor(source,index){
   const smooth=T.MathUtils.smoothstep;
   source.traverse(o=>{
     if(!o.isMesh)return;
-    const geo=o.geometry.clone().applyMatrix4(o.matrixWorld),a=geo.attributes.position;
+    const geo=o.geometry.clone().applyMatrix4(o.matrixWorld);
+    const strands=index===3&&o.parent.name.includes('Hair under cap');
+    if(strands)tuckCapHair(geo);
+    if(strands||(!mobile&&/knit|hoodie|flannel|denim|twill|cap and hair|cotton/i.test(o.material.name)))refineSurface(geo);
+    const a=geo.attributes.position;
     const idx=new Uint16Array(a.count*4),wt=new Float32Array(a.count*4);
     const watch=/watch|display|side button/i.test(o.parent.name);
     
-    const hair=/hair/i.test(o.material.name);
+    const hair=strands||/hair/i.test(o.material.name);
     for(let i=0;i<a.count;i++){
       const x=a.getX(i),u=Math.abs(x),y=a.getY(i)/size,off=i*4,arm=x<0?3:7;
       if(y>1.42){
@@ -728,7 +806,6 @@ function rigActor(source,index){
     const bag=index===0&&/^(Waist pack|Front pocket)$/.test(o.parent.name);
     const shirt=/knit|flannel|hoodie/i.test(o.material.name);
     const cloth=shirt||bag||/cotton|denim/i.test(o.material.name);
-    const strands=index===3&&o.parent.name.includes('Hair under cap');
     const material=strands?flowingTips(o.material,sway):cloth?garment(o.material,bag,shirt):o.material;
     const mesh=new T.SkinnedMesh(geo,material);mesh.bind(skeleton,new T.Matrix4());
     mesh.castShadow=true;mesh.frustumCulled=false;visual.add(mesh);
