@@ -102,7 +102,7 @@ async function loadModel() {
   return bytes;
 }
 
-async function model(raw) {
+async function model(raw,actor=false) {
   const header = new DataView(raw.buffer);
   const jsonBytes = header.getUint32(12, true);
   const json = JSON.parse(new TextDecoder().decode(raw.subarray(20, 20 + jsonBytes)));
@@ -118,7 +118,7 @@ async function model(raw) {
     const view = json.bufferViews[image.bufferView];
     const blob = new Blob([new Uint8Array(binary,view.byteOffset ?? 0,view.byteLength)], {type:image.mimeType});
     let bitmap;
-    if(typeof createImageBitmap==='function'){try{bitmap=await createImageBitmap(blob)}catch{}}
+    if(!actor&&typeof createImageBitmap==='function'){try{bitmap=await createImageBitmap(blob)}catch{}}
     if(!bitmap){
       bitmap=new Image();bitmap.src=URL.createObjectURL(blob);
       try{await bitmap.decode()}finally{URL.revokeObjectURL(bitmap.src)}
@@ -127,7 +127,12 @@ async function model(raw) {
     if(mobile&&index%12===11)await new Promise(resolve=>setTimeout(resolve,0));
     if (index%6 === 0) status.textContent = '載入材質 ' + Math.round((index+1)*100/json.images.length) + '%';
   }
+  // The actor materials reference the same source image and sampler.
+  // Reuse a single GPU allocation within each actor, keeping face UVs separate.
+  const textureCache=new Map();
   const textures = json.textures.map(data => {
+    const key=data.source+':'+(data.sampler??'default');
+    if(actor&&textureCache.has(key))return textureCache.get(key);
     const tex = new T.Texture(images[data.source]);
     const sampler = json.samplers?.[data.sampler] ?? {};
     tex.flipY = false;
@@ -138,6 +143,7 @@ async function model(raw) {
     tex.magFilter = filtering[sampler.magFilter] ?? T.LinearFilter;
     tex.anisotropy = mobile ? 2 : 8;
     tex.needsUpdate = true;
+    if(actor)textureCache.set(key,tex);
     return tex;
   });
   const mats = json.materials.map(mat => {
@@ -5137,20 +5143,73 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     $('who').style.setProperty('--shirt',['#fc8a49','#74c885','#adb2bd','#d6af82','#efce8e'][cast.indexOf(player)<0?4:cast.indexOf(player)]);
     dirty=true;
   }
-  // Upgrade the colour map without replacing the actor, skeleton or live pose.
-  let atlasQueue=Promise.resolve();
+  // A decoded image can still fail to upload (including a silent black
+  // texture on a memory-limited GPU). Check the actual sampled atlas before
+  // replacing a working material. FM1's four atlases all contain bright UVs.
+  const probeTarget=new T.WebGLRenderTarget(8,8,{depthBuffer:false});
+  const probeMaterial=new T.MeshBasicMaterial({toneMapped:false});
+  const probeQuad=new T.Mesh(new T.PlaneGeometry(2,2),probeMaterial);
+  probeQuad.frustumCulled=false;
+  const probePixels=new Uint8Array(8*8*4);
+  function atlasReady(map){
+    if(ctx.isContextLost())return false;
+    const prior=renderer.getRenderTarget();
+    try{
+      probePixels.fill(0);
+      probeMaterial.map=map;
+      renderer.setRenderTarget(probeTarget);
+      renderer.render(probeQuad,flatCam);
+      renderer.readRenderTargetPixels(probeTarget,0,0,8,8,probePixels);
+      const ok=ctx.getError()===ctx.NO_ERROR;
+      return ok&&probePixels.some((c,i)=>i%4!==3&&c>4);
+    }finally{
+      probeMaterial.map=null;
+      renderer.setRenderTarget(prior);
+    }
+  }
+  function actorSurfaces(rig){
+    const surfaces=new Set();
+    rig.visual.traverse(o=>{
+      if(o.isSkinnedMesh&&o.material.map&&!o.material.name.includes('restored face'))surfaces.add(o.material);
+    });
+    return surfaces;
+  }
+  function swapAtlas(rig,image){
+    const old=rig.atlas;
+    // Texture.clone shares its Source. Make a separate source so that
+    // preparing the candidate cannot mutate the old material's pixels.
+    const next=old.clone();
+    next.source=new T.Source(image);next.needsUpdate=true;
+    try{
+      if(!atlasReady(next))return false;
+      for(const mat of rig.surfaces)mat.map=next;
+      rig.atlas=next;
+      old.dispose();
+      if(old.image!==rig.originalImage)old.image.close?.();
+      dirty=true;
+      return true;
+    }finally{
+      if(rig.atlas!==next){next.dispose();image.close?.()}
+    }
+  }
+  function ensureBaseAtlas(rig){
+    if(atlasReady(rig.atlas))return;
+    // Retry through a smaller canvas upload if the native image path failed.
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=1024;
+    canvas.getContext('2d').drawImage(rig.originalImage,0,0,1024,1024);
+    if(!swapAtlas(rig,canvas))throw Error('角色貼圖未能載入顯示卡');
+  }
+  let atlasQueue=Promise.resolve(),allowHD=true;
   async function originalAtlas(p){
-    const maps=new Set();
-    p.rig.visual.traverse(o=>{if(o.isSkinnedMesh&&o.material.map&&!o.material.name.includes('restored face'))maps.add(o.material.map)});
-    if(!maps.size)return;
+    if(!allowHD||ctx.isContextLost()||p.rig.atlas.image!==p.rig.originalImage)return;
     const response=await fetchAsset('./'+p.id+'-4k.jpg?v=52',{priority:'low'});
     if(!response.ok)return;
     const atlas=await createImageBitmap(await response.blob());
-    const old=new Set();
-    for(const map of maps){old.add(map.image);map.dispose();map.image=atlas;map.needsUpdate=true}
-    for(const img of old)img.close?.();
-    dirty=true;
+    if(!allowHD||atlas.width!==4096||atlas.height!==4096){atlas.close();return}
+    if(!swapAtlas(p.rig,atlas))allowHD=false;
   }
+
   async function fetchActor(p){
     if(p.rig||p.pending)return;
     p.pending=true;
@@ -5163,12 +5222,17 @@ function mountActorVisibility({trigger, panel, actors, change}) {
         if(!res.ok)throw Error(res.status);
         bytes=new Uint8Array(await res.arrayBuffer());
       }
-      p.rig=rigActor(await model(bytes),cast.indexOf(p));
+      const rig=rigActor(await model(bytes,true),cast.indexOf(p));
+      rig.surfaces=actorSurfaces(rig);
+      rig.atlas=rig.surfaces.values().next().value.map;
+      rig.originalImage=rig.atlas.image;
+      ensureBaseAtlas(rig);
+      p.rig=rig;
       p.rig.visual.visible=!studioOn||!trackFlags[p.id]?.off;
       scene.add(p.rig.visual);placeActor(p);dirty=true;
       if(!embed&&!mobile&&!new URLSearchParams(location.search).has('lite')&&renderer.capabilities.maxTextureSize>=4096&&
          (navigator.deviceMemory??8)>=6&&!navigator.connection?.saveData&&typeof createImageBitmap==='function'){
-        atlasQueue=atlasQueue.then(()=>originalAtlas(p)).catch(()=>{});
+        atlasQueue=atlasQueue.then(()=>originalAtlas(p)).catch(e=>console.warn('保留角色原圖',p.id,e));
       }
       if(player===p)notifyShot(p.name+' · 1–5 擺姿勢');
     }catch(e){console.warn(p.name,e);notifyShot(p.name+' 載入失敗，切換角色重試')}
@@ -8536,7 +8600,15 @@ function enhanceStill({width:w,height:h,data}) {
 
   if(initialView==='walls'){choose('edit');$('editWalls').onclick()}
   gl.addEventListener('webglcontextlost',e=>{e.preventDefault();window.showStill()});
-  gl.addEventListener('webglcontextrestored',()=>{dirty=true;$('quickLook').hidden=true});
+  gl.addEventListener('webglcontextrestored',()=>{
+    allowHD=false;
+    for(const {rig} of cast){
+      if(!rig)continue;
+      if(rig.atlas.image!==rig.originalImage)swapAtlas(rig,rig.originalImage);
+      ensureBaseAtlas(rig);
+    }
+    dirty=true;$('quickLook').hidden=true;
+  });
   let last = 0;
   const direction = new T.Vector3();
   const side = new T.Vector3();
