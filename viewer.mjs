@@ -210,14 +210,55 @@ async function model(raw,actor=false) {
 const pos = (x, y, z) => new T.Vector3(x, z, -y);
 const cycleOffset=.51;
 const roadBikes=new Map();
-// Use the same sampled phase for the bicycle transform and the hand targets.
-// The grip closes before the bike tips and opens only once it rests on the wall.
-function showBike(b,t=0){
-  const a=b.angle*(1-T.MathUtils.smoothstep(t,.44,1.20));
-  b.bike.rotation.x=a;
-  b.bike.position.y=b.height(a);
+const ridePos=(q,x,z=0)=>[q.x+x*Math.cos(q.a)+z*Math.sin(q.a),q.z-x*Math.sin(q.a)+z*Math.cos(q.a)];
+function showCycle(b,q){
+  b.display=q;
+  const {bike,shadow,wheels,crank,pedals,head}=b;
+  const lean=q.lean||0,spin=-(q.d||0)/b.radius,pedal=-(q.d||0)/.53;
+  bike.position.set(q.x,b.height(lean),q.z);
+  bike.rotation.set(lean,q.a,0,'YXZ');
+  shadow.position.set(q.x,-.245,q.z);shadow.rotation.y=q.a;
+  for(const wheel of wheels){
+    wheel.rotation.set(0,wheel===wheels[0]?q.steer||0:0,spin,'YXZ');
+  }
+  head.rotation.y=q.steer||0;
+  if(b.stand){
+    const deployed=Math.abs(lean)<.001&&(!q.mode||q.mode==='off'&&q.mount<.15||q.mode==='on'&&q.mount<.15);
+    b.stand.rotation.z=deployed?0:-1.42;
+  }
+  crank.rotation.z=pedal;
+  for(const p of pedals)p.rotation.z=-pedal;
 }
-function resetBikes(){for(const b of roadBikes.values())showBike(b)}
+// Old storyboard frames used the original wall position and just a grip timer.
+function showBike(b,t=0){
+  showCycle(b,{...b.home,lean:b.angle*(1-T.MathUtils.smoothstep(t,.44,1.20))});
+}
+function resetBikes(){for(const b of roadBikes.values())showCycle(b,b.base)}
+function bikePlacement(){
+  return Object.fromEntries([...roadBikes].map(([k,b])=>[k,b.base]));
+}
+function restoreBikes(data){
+  for(const [k,b] of roadBikes)b.base=data?.[k]||b.home;
+  resetBikes();
+}
+function sampleRide(a,b,t){
+  if(!a||!b||a.kind!==b.kind)return a;
+  const result={...a};
+  for(const key of ['x','z','a','d','lean','steer','mount','grip','speed']){
+    result[key]=T.MathUtils.lerp(a[key]||0,b[key]||0,t);
+  }
+  return result;
+}
+function bikeCoords(q,x,z){
+  const dx=x-q.x,dz=z-q.z,c=Math.cos(q.a),s=Math.sin(q.a);
+  return [dx*c-dz*s,dx*s+dz*c];
+}
+function inBike(q,x,z,pad){
+  const [u,v]=bikeCoords(q,x,z);
+  const cargo=q.kind==='cargo';
+  const width=cargo?(u<-.22?.409:.305):Math.abs(u-.43)<.21?.225:.127;
+  return u>-(cargo?1.13:.84)-pad&&u<(cargo?.902:.844)+pad&&Math.abs(v)<width+pad;
+}
 const parkedCycles=[
   {kind:'giant',x:-2.79,z:2.556},
   {kind:'wine',x:-4.64,z:2.595},
@@ -830,6 +871,52 @@ function rigActor(source,index){
       }
       reach(sides[0],held,p.carry?1:grab,vec(.38,-1+.94*sip,.54));
     }
+    const q=p.ride,b=q&&roadBikes.get(q.kind);
+    if(b){
+      const trike=q.kind==='cargo',mount=q.mount||0,grip=q.grip||0;
+      const phase=(q.d||0)/.53,lean=q.lean||0;
+      const h=trike?.835:q.kind==='giant'?.932:.957;
+      const angle=(trike?.27:.75)*mount+(.32+.12*Math.abs(lean)*10)*grip*(1-mount);
+      chest.rotation.set(angle,0,lean*mount);
+      neck.rotation.x=-angle*.87+.10*grip;
+      const swing=Math.sin(Math.PI*mount);
+      const pedalY=.121*Math.sin(phase)+.107*Math.cos(phase);
+      pelvis.position.y=T.MathUtils.lerp(pelvis.position.y,h+.067-.033*Math.pow(pedalY/.162,4),mount)+.09*swing;
+      pelvis.position.z+=.019*mount;
+      for(const side of sides){
+        const {s,hip,knee,ankle,shoulder}=side;
+        if(mount>0){
+          // Match the crank, with the ball of each foot on the platform.
+          const pedalX=-.071-s*(.121*Math.cos(phase)-.107*Math.sin(phase));
+          const forward=pedalX+.232-.094;
+          const far=s===q.side;
+          const lift=(far?(trike?.36:.77):.075)*swing*swing;
+          const down=pelvis.position.y-.02*size-(.285+s*pedalY+.092)-lift;
+          const L=.375*size,S=.33*size,dist=Math.hypot(down,forward);
+          const stretch=Math.max(1,dist/(L+S-.004));
+          const flex=Math.acos(T.MathUtils.clamp((dist*dist/(stretch*stretch)-L*L-S*S)/(2*L*S),-1,1));
+          const thigh=Math.atan2(forward,down)+Math.atan2(S*Math.sin(flex),L+S*Math.cos(flex));
+          const weight=Math.min(1,mount*1.8);
+          hip.rotation.set(-thigh*weight,0,s*(.036*weight+(far?.72:.16)*swing));
+          knee.rotation.x=flex*weight;
+          hip.scale.y=1+(stretch-1)*weight;
+          ankle.scale.y=1/hip.scale.y;
+          ankle.rotation.set((thigh-flex)*weight,0,0);
+        }
+        if(grip){
+          const leftOfFrame=-s;
+          const bar=new T.Vector3(trike?.214:.424,trike?1.098:.946,leftOfFrame*(trike?.285:.155));
+          bar.sub(b.head.position).applyQuaternion(b.head.quaternion).add(b.head.position);
+          const nearGrip=trike?new T.Vector3(.21,1.098,q.side*.284):new T.Vector3(.422,.95,q.side*.14);
+          const saddle=new T.Vector3(-.244,h+.031,.025*q.side);
+          const hand=(s===q.side?saddle:nearGrip).lerp(bar,T.MathUtils.smoothstep(mount,.05,.95));
+          const target=chest.worldToLocal(b.bike.localToWorld(hand));
+          const axis=target.clone().sub(shoulder.position).normalize();
+          target.addScaledVector(axis,-.086);
+          reach(side,target,grip,axis,1.12);
+        }
+      }
+    }
     const cycle=roadBikes.get(p.bikeKind);
     if(cycle&&!p.bikeApproach){
       const t=p.bikeTime||0,grip=T.MathUtils.smoothstep(t,0,.44);
@@ -921,7 +1008,7 @@ function rigActor(source,index){
     for(const side of sides){
       const {s,shoulder,elbow,hip,knee,wrist,ankle}=side;
       wrist.rotation.set(0,0,0);ankle.rotation.set(0,0,0);
-      knee.scale.y=ankle.scale.y=1;
+      hip.scale.y=knee.scale.y=ankle.scale.y=1;
       hip.rotation.set(0,0,0,'XYZ');knee.rotation.set(0,0,0);
       const swing=(cycle>=.5)===(s>0);
       const z=amount*.23*(swing? -Math.cos(phase*Math.PI):1-2*phase);
@@ -996,6 +1083,7 @@ function legSupport(p,s,along,cycle,amount){
   return T.MathUtils.lerp(base,T.MathUtils.lerp(start,end,ease),amount);
 }
 function placeActor(p,stride=0,amount=0){
+  if(p.ride&&roadBikes.has(p.ride.kind))showCycle(roadBikes.get(p.ride.kind),p.ride);
   const bike=roadBikes.get(p.bikeKind);
   if(bike)showBike(bike,p.bikeApproach?0:p.bikeTime);
   if(!p.rig)return;
@@ -1009,7 +1097,7 @@ function placeActor(p,stride=0,amount=0){
   const ground=Math.min(...heights);
   v.position.set(p.x,ground,-p.y);v.rotation.y=rad(p.r);
   v.userData.stride=stride;v.userData.gait=amount;
-  p.rig.pose(p.sit&&p.pose===4||p.carry||p.press||p.grab||p.bikeKind?0:p.pose,stride,amount,p);
+  p.rig.pose(p.sit&&p.pose===4||p.carry||p.press||p.grab||p.bikeKind||p.ride?0:p.pose,stride,amount,p);
   p.rig.actions(p);
 }
 
@@ -1073,15 +1161,12 @@ function distanceTo(p,x,y) {
   if(['chair','stool','tree'].includes(p.id))return Math.hypot(a,b)-p.w/2;
   return Math.hypot(Math.max(Math.abs(a)-p.w/2,0),Math.max(Math.abs(b)-p.h/2,0));
 }
-function canWalk(x,z,filming=false,push=false){
+function canWalk(x,z,filming=false,push=false,ignoreBike=null){
   if(filming&&z>=2.53&&z<=7.5&&x>=-3.9&&x<=3.7)return true;
   const y=-z;
-  if(!filming && z>2 && parkedCycles.some(({x:cx,z:cz,kind})=>{
-    // Leave room to see the flatbed past the road bike's narrow rear wheel.
-    const rearWheel=kind==='wine' && x<cx-.46;
-    const clearance=kind==='cargo' ? .46 : rearWheel ? .156 : .39;
-    return Math.abs(x-cx)<(kind==='cargo' ? 1.19 : .98) && z>cz-clearance;
-  }))return false;
+  if(!filming)for(const [k,b] of roadBikes){
+    if(k!==ignoreBike&&inBike(b.display,x,z,.152))return false;
+  }
   if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.44)return false;
   if(!push&&Math.abs(x-gate.x)<1.06&&leaves.some(l=>leafClearance(l,x,z)<-.0001))return false;
   if(x < -7.70){
@@ -1319,7 +1404,7 @@ async function main() {
   scene.add(geometry);findTreads(geometry);
   // Roll about the line through the tyre contact patches. The GIANT's
   // lower drop meets the rail first, the higher bar ends meet plaster.
-  function registerRoadBike(kind,bike,batches){
+  function registerRoadBike(kind,bike,batches,parts){
     const rim=.0135,ground=bike.position.y;
     const height=a=>ground+rim*(1-Math.cos(a));
     const points=[];
@@ -1338,8 +1423,10 @@ async function main() {
       const mid=(lo+hi)/2;
       if(touches(mid))hi=mid;else lo=mid;
     }
-    const state={bike,angle:lo,height};
-    bike.rotation.x=lo;bike.position.y=height(lo);
+    if(kind==='cargo')lo=0;
+    const home={kind,x:bike.position.x,z:bike.position.z,a:kind==='cargo'?Math.PI:0,d:0,lean:lo,steer:0};
+    const state={bike,angle:lo,height,home,base:home,...parts};
+    showCycle(state,home);
     roadBikes.set(kind,state);
   }
   function letGo(v){
@@ -1347,39 +1434,166 @@ async function main() {
     if(b)showBike(b);
     delete v.bikeKind;delete v.bikeTime;delete v.bikeRelease;delete v.bikeApproach;
   }
-  function handleBike(v,id){
-    if(id.startsWith('park-')){
-      v.bikeRelease=true;return;
+  const easeRide=(t,l=0,h=1)=>T.MathUtils.smoothstep(t,l,h);
+  const rideFacing=q=>90+T.MathUtils.radToDeg(q.a);
+  const rideSide=q=>rideFacing(q)+90*q.side;
+  function clearCycle(q,rider){
+    const cargo=q.kind==='cargo';
+    // Swept footprint along the frame, with separate limits for the rear load.
+    for(let i=0;i<=10;i++){
+      const u=cargo?-1.11+i*.20:-.83+i*.166;
+      const w=cargo?(u<-.22?.414:.33):Math.abs(u-.43)<.2?.24:.16;
+      for(const side of [-1,1]){
+        const [x,z]=ridePos(q,u,w*side);
+        if(x< -7.98||x>4.36||z<.38||z>2.836||(x>3.76&&(z<.82||z>2.61)))return false;
+        for(const b of roadBikes.values()){
+          if(b.display.kind!==q.kind&&inBike(b.display,x,z,.022))return false;
+        }
+        for(const other of cast){
+          if(other!==rider&&other.rig?.visual.visible&&Math.hypot(other.rig.visual.position.x-x,other.rig.visual.position.z-z)<.22)return false;
+        }
+        if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.34)return false;
+      }
     }
-    const kind=id.slice(5),b=roadBikes.get(kind);
-    if(!b||v.bikeKind)return;
-    const x=b.bike.position.x+.067,y=.424-b.bike.position.z;
-    const dist=Math.hypot(v.x-x,v.y-y);
-    const turn=angleDelta(v.r,0);
-    v.bikeKind=kind;v.bikeTime=0;v.bikeRelease=false;
-    v.bikeApproach=[v.x,v.y,v.r,turn,Math.max(.28,dist*1.42,Math.abs(turn)/250),v.stride||0];
-    v.gait=0;v.speed=0;delete v.joints;
-    keys.clear();releaseStick();dirty=true;
+    return true;
+  }
+  function standBeside(q,side){
+    return ridePos(q,.027,(q.kind==='cargo'?.515:.426)*side);
+  }
+  function exitSide(q,preferred){
+    for(const side of [preferred,-preferred]){
+      const [x,z]=standBeside(q,side);
+      if(z>.39&&z<2.63&&x> -7.85&&x<4.27&&canWalk(x,z,false,false,q.kind))return side;
+    }
+    return 0;
+  }
+  function destination(q,rider){
+    const b=roadBikes.get(q.kind),dir=Math.cos(q.a)>=0?1:-1;
+    // Keep the service recess and door clear. Only lean against solid rail spans.
+    if(q.kind!=='cargo'&&q.z>=1.55&&Math.abs(Math.cos(q.a))>.67&&
+       (q.x< -1.01||q.x>2.62)){
+      const a=q.a+Math.atan2(-dir*Math.sin(q.a),dir*Math.cos(q.a));
+      const parked={...q,a,z:b.home.z,lean:dir*b.angle,side:-dir};
+      if(clearCycle(parked,rider)&&exitSide(parked,-dir)===-dir){
+        let fits=true;
+        for(let i=1;i<9;i++)if(!clearCycle(sampleRide(q,parked,i/9),rider))fits=false;
+        if(fits)return parked;
+      }
+    }
+    const side=exitSide(q,-dir);
+    return side?{...q,side,lean:0}:null;
+  }
+  function handleBike(v,id){
+    const rider=studioOn?actorTake()?.p:player;
+    if(v.bikeKind){letGo(v);dirty=true;return}
+    if(v.ride){
+      const q=v.ride;
+      if(q.mode!=='ride')return;
+      const dest=destination(q,rider);
+      if(!dest){notifyShot('兩邊都唔夠位落車，移開少少再試');return}
+      v.ride={...q,mode:'off',clock:0,side:dest.side,speed:0,
+        path:[q.x,q.z,q.a,q.lean,dest.x,dest.z,dest.a,dest.lean]};
+    }else{
+      const b=roadBikes.get(id.slice(5));if(!b)return;
+      const parked=b.display;
+      const side=exitSide(parked,bikeCoords(parked,v.x,-v.y)[1]>=0?1:-1);
+      if(!side){notifyShot('行去單車另一邊再試');return}
+      const [sx,sz]=standBeside(parked,side);
+      let target=parked;
+      // Clear the adjacent cycle before rolling away, including the wide cargo axle.
+      const pull=Math.min(.99,Math.max(0,parked.z-1.53));
+      for(let i=1;i<=12;i++){
+        const test={...parked,z:parked.z-pull*i/12};
+        if(!clearCycle(test,rider)||exitSide(test,side)!==side)break;
+        target=test;
+      }
+      const q={...parked,mode:'on',side,clock:0,grip:0,mount:0,speed:0,steer:0};
+      const turn=angleDelta(v.r,rideSide(q));
+      q.approach=[v.x,-v.y,v.r,turn,Math.max(.25,Math.hypot(v.x-sx,v.y+sz)*1.23,Math.abs(turn)/300)];
+      q.path=[q.x,q.z,q.a,q.lean,target.x,target.z,target.a,0];
+      v.ride=q;
+    }
+    v.gait=0;v.speed=0;delete v.joints;keys.clear();releaseStick();dirty=true;
+  }
+  function pedal(q,dt,rider){
+    const trike=q.kind==='cargo';
+    const drive=T.MathUtils.clamp(+keys.has('w')-keys.has('s')-steering.y,-1,1);
+    const turn=T.MathUtils.clamp(+keys.has('a')-keys.has('d')-steering.x,-1,1);
+    const max=trike?1.47:2.12;
+    const target=drive*(drive<0?.92:slowWalk?.77:max*(keys.has('shift')?1.36:1));
+    const n=Math.ceil(dt/.018)||1,h=dt/n;
+    for(let i=0;i<n;i++){
+      const accel=(q.speed*drive<0?5:!drive?3.1:trike?1.45:2.25)*h;
+      q.speed+=T.MathUtils.clamp(target-q.speed,-accel,accel);
+      q.steer=T.MathUtils.damp(q.steer,turn*.63,10,h);
+      const ds=q.speed*h;
+      const da=Math.tan(q.steer)*ds/(trike?1.404:1.005)+turn*h*.91*(1-easeRide(Math.abs(q.speed),0,.75));
+      if(!ds&&!da)continue;
+      const mid=q.a+da/2;
+      const test={...q,a:q.a+da,x:q.x+ds*Math.cos(mid),z:q.z-ds*Math.sin(mid)};
+      if(clearCycle(test,rider)){
+        q.x=test.x;q.z=test.z;q.a=test.a;q.d+=ds;
+      }else if(da&&clearCycle({...q,a:q.a+da},rider)){
+        q.a+=da;q.speed=0;
+      }else q.speed=0;
+    }
+    q.lean=trike?0:T.MathUtils.damp(q.lean,-q.steer*Math.abs(q.speed)*.062,8,dt);
   }
   function advanceBike(v,dt){
-    const b=roadBikes.get(v.bikeKind);
-    if(!b)return;
-    if(steering.lengthSq()||['w','a','s','d'].some(k=>keys.has(k)))v.bikeRelease=true;
-    if(!v.bikeRelease&&!v.bikeApproach&&v.bikeTime===1.20)return;
-    if(v.bikeApproach){
-      if(v.bikeRelease){letGo(v);v.gait=0;dirty=true;return}
-      const [sx,sy,sr,turn,duration,stride0]=v.bikeApproach;
-      v.bikeTime=Math.min(duration,v.bikeTime+dt);
-      const phase=v.bikeTime/duration,u=T.MathUtils.smoothstep(phase,0,1);
-      v.x=T.MathUtils.lerp(sx,b.bike.position.x+.067,u);
-      v.y=T.MathUtils.lerp(sy,.424-b.bike.position.z,u);
-      v.r=wrapAngle(sr+u*turn);
-      const distance=Math.hypot(v.x-sx,v.y-sy)+Math.abs(rad(turn))*u*.10;
-      v.gait=.78*Math.sin(Math.PI*phase);v.stride=stride0+distance/.77;
-      if(phase===1){delete v.bikeApproach;v.bikeTime=0;v.gait=0}
+    if(!v.ride){letGo(v);return}
+    // Never mutate a recorded sample. Event paths are shallow copies.
+    if(v.ride.mode==='ride'&&!v.ride.speed&&Math.abs(v.ride.steer)<.0001&&Math.abs(v.ride.lean)<.0001&&
+       !steering.lengthSq()&&!['w','a','s','d'].some(k=>keys.has(k)))return;
+    const q=v.ride={...v.ride},take=studioOn?actorTake():null;
+    const view=take?.view||camera,rider=take?.p||player;
+    const before=q.a;
+    const moving=q.mode==='ride',trike=q.kind==='cargo';
+    v.gait=0;
+    if(moving){
+      pedal(q,dt,rider);
+      view.rotation.y+=q.a-before;
     }else{
-      v.bikeTime=T.MathUtils.clamp(v.bikeTime+(v.bikeRelease?-dt:dt),0,1.20);
-      if(v.bikeRelease&&v.bikeTime===0)letGo(v);
+      const on=q.mode==='on',t=q.clock+=dt;
+      const [x,z,a,lean,dx,dz,da,dl]=q.path;
+      const start=on?q.approach[4]:0;
+      if(on&&t<start){
+        const [sx,sz,r,turn]=q.approach,[ex,ez]=standBeside(q,q.side);
+        const u=easeRide(t,0,start);
+        v.x=T.MathUtils.lerp(sx,ex,u);v.y=-T.MathUtils.lerp(sz,ez,u);v.r=r+turn*u;
+        v.gait=.65*Math.sin(Math.PI*t/start);v.stride=(v.stride||0)+dt*v.gait*1.55;dirty=true;return;
+      }
+      const travel=Math.hypot(dx-x,dz-z);
+      const slide=Math.max(.12,travel*.89);
+      const local=t-start;
+      const elapsed=on?local:.98+slide+.62-local;
+      const u=easeRide(elapsed,.47,.47+slide);
+      const progress=on?u:1-u;
+      q.x=T.MathUtils.lerp(x,dx,progress);q.z=T.MathUtils.lerp(z,dz,progress);
+      q.a=T.MathUtils.lerp(a,da,progress);
+      q.grip=easeRide(elapsed,0,.32);
+      q.mount=easeRide(elapsed,.47+slide,1.18+slide);
+      q.lean=trike?0:on?lean*(1-easeRide(elapsed,.31,.54)):dl*(1-easeRide(elapsed,.31,.54))+lean*easeRide(elapsed,.63+slide,1.6+slide);
+      q.steer=T.MathUtils.damp(q.steer,0,16,dt);
+      v.gait=Math.min(.48,travel)*Math.sin(Math.PI*u);v.stride=(v.stride||0)+dt*v.gait*2;
+      if(on&&q.mount>0){
+        const yaw=q.a-Math.PI/2;
+        view.rotation.y+=Math.atan2(Math.sin(yaw-view.rotation.y),Math.cos(yaw-view.rotation.y))*(1-Math.exp(-7*dt));
+        view.rotation.x=T.MathUtils.damp(view.rotation.x,-.18,6,dt);
+      }
+      if(on&&q.mount===1){
+        q.mode='ride';delete q.path;delete q.clock;delete q.approach;
+        notifyShot(mobile?'搖桿踩車轉向 · 撳落車泊車':'W 踩車 · S 煞車／後退 · A / D 轉向 · E 泊車');
+      }
+    }
+    const [sx,sz]=standBeside(q,q.side),[rx,rz]=ridePos(q,-.232);
+    v.x=T.MathUtils.lerp(sx,rx,q.mount);v.y=-T.MathUtils.lerp(sz,rz,q.mount);
+    v.r=T.MathUtils.lerp(rideSide(q),rideFacing(q),q.mount);
+    if(q.mode==='off'&&!q.grip){
+      const {kind,x,z,a,d,lean}=q,parked={kind,x,z,a,d,lean,steer:0};
+      if(take)v.parked={...v.parked,[kind]:parked};
+      else roadBikes.get(kind).base=parked;
+      showCycle(roadBikes.get(kind),parked);
+      delete v.ride;v.gait=0;
     }
     dirty=true;
   }
@@ -1398,18 +1612,28 @@ async function main() {
     const plane=new T.PlaneGeometry(1,1);
     for(const {kind,x,z} of parkedCycles){
       const cargo=kind==='cargo',giant=kind==='giant',paint=cargo?teal:giant?white:wine;
-      const bike=new T.Group(),batches=new Map();
+      const bike=new T.Group(),shadowGroup=new T.Group(),wheels=[],pedals=[];
+      const sections=new Map(),all=new Map();
+      let pivot=bike;
+      function hinge(x,y,z,parent=bike){
+        const group=new T.Group();group.position.set(x,y,z);parent.add(group);
+        return group;
+      }
+      const crankPivot=hinge(-.071,.285,0),handle=hinge(.35,.79,0);
+      scene.add(shadowGroup);
       bike.name='Market · '+kind;bike.position.set(x,-.248,z);
       // Turn the open end of the delivery bed towards the shop.
       if(cargo)bike.rotation.y=Math.PI;
       scene.add(bike);
       function shade(dx,dz,w,h){
         const m=new T.Mesh(plane,shadow);
-        m.rotation.x=-Math.PI/2;m.position.set(x+(cargo?-dx:dx),-.245,z+dz);m.scale.set(w,h,1);scene.add(m);
+        m.rotation.x=-Math.PI/2;m.position.set(dx,0,dz);m.scale.set(w,h,1);shadowGroup.add(m);
       }
       shade(0,0,2.16,cargo?.81:.45);
       function part(g,c,center){
         if(center)g.translate(...center);
+        if(!sections.has(pivot))sections.set(pivot,new Map());
+        const batches=sections.get(pivot);
         const b=batches.get(c)||{p:[],n:[],i:[]},base=b.p.length/3;
         for(const i of g.index.array)b.i.push(base+i);
         b.p.push(...g.attributes.position.array);b.n.push(...g.attributes.normal.array);
@@ -1537,6 +1761,7 @@ async function main() {
         return surfaceDetail(f);
       }
       function wheel(cx,cz,R,rear){
+        pivot=hinge(cx,R,cz);wheels.push(pivot);
         const center=[cx,R,cz],t=cargo?.024:.0135,deep=!giant&&rear&&!cargo;
         hoop(center,R-t,t,rubber);
         if(cargo){
@@ -1565,7 +1790,7 @@ async function main() {
           rod([cx,R,cz+side*.052],[cx,R,cz+side*.063],.009,dark);
         }
         rod([cx,R+inner,cz],[cx,R+inner-.021,cz],.0026,steel);
-        shade(cx,cz,.44,.143);
+        shade(cx,cz,.44,.143);pivot=bike;
       }
       const R=cargo?.26:.339,front=cargo?.641:.505,rear=cargo?-.763:-.50;
       wheel(front,0,R,false);
@@ -1600,6 +1825,7 @@ async function main() {
           }
         }
         rod([.39,.702,0],[.38,.729,0],.026,steel);
+        pivot=handle;
         rod(head,[.32,.90,0],.015,steel);
         rod([.339,.835,0],[.333,.855,0],.023,dark);
         rod([.32,.90,0],[.421,.933,0],.016,steel);
@@ -1616,6 +1842,7 @@ async function main() {
         }
         if(giant){
           tube([[.568,.979,-.205],[.46,1.009,-.105],[.28,.878,-.055],[.39,.7,0]],.0028,red);
+          pivot=bike;
           rod([-.266,.678,0],[-.385,.698,0],.005,dark);
           for(const cx of [front,rear]){
             const base=cx>0?.39:-.385;
@@ -1632,7 +1859,9 @@ async function main() {
         rod([.351,.679,0],[.346,.705,0],.022,steel);
         rod([.337,.732,-.055],[.337,.732,.055],.018,grip);
         for(const s of [-1,1]){
+          pivot=bike;
           tube([[front,R,.047*s],[.551,.325,.041*s],[.457,.478,.037*s],[.415,.546,.017*s]],.014,teal);
+          pivot=handle;
           tube([[.338,.732,.033*s],[.337,.751,.094*s],[.35,.806,.126*s],
                 [.35,1.042,.215*s],[.326,1.081,.241*s],[.235,1.083,.281*s]],.012,grip);
           rod([.282,1.082,.26*s],[.151,1.081,.311*s],.017,rubber);
@@ -1646,6 +1875,7 @@ async function main() {
         }
         oval([.3,1.102,-.24],[.026,.018,.026],alloy);
         rod([.3,1.079,-.24],[.3,1.095,-.24],.024,grip);
+        pivot=bike;
         rod([.42,.526,-.042],[.42,.526,.042],.011,alloy);
         for(const s of [-1,1])rod([.42,.526,.04*s],[.472,.444,.037*s],.006,steel);
         // Chain case on the drive side.
@@ -1831,6 +2061,7 @@ async function main() {
           box([packX,base+.121,packZ+.012*s],[.042,.002,.01],grip);
         }
       }
+      pivot=bike;
       // Seat clamp and rails, narrow racing saddle or wide sprung trike seat.
       const seat=cargo?.835:giant?.932:.957;
       const top=cargo?[-.274,seat-.045,0]:[-.259,seat-.04,0];
@@ -1845,25 +2076,29 @@ async function main() {
       }
       const drive=cargo?.087:.098;
       rod([crank[0],crank[1],-.058],[crank[0],crank[1],.052],.026,alloy);
+      pivot=crankPivot;
       hoop([-.071,.285,-.054],drive,.008,cargo?dark:steel);
       hoop([-.071,.285,-.054],drive-.017,.004,alloy);
       for(let i=0;i<5;i++){
         const a=i*tau/5;
         rod([-.071,.285,-.055],[-.071+drive*Math.sin(a),.285+drive*Math.cos(a),-.055],.009,alloy);
       }
+      pivot=bike;
       hoop([rear,R,-.054],.036,.006,dark);
       for(const s of [-1,1]){
         rod([rear,R+.036*s,-.054],[-.071,.285+drive*s,-.054],.0044,dark);
+        pivot=crankPivot;
         const pedal=[-.071+.121*s,.285-.107*s,s*.076];
         rod([-.071,.285,s*.063],pedal,.014,cargo?dark:steel,.011);
+        pivot=hinge(.121*s,-.107*s,0,crankPivot);pedals.push(pivot);
         rod(pedal,[pedal[0],pedal[1],s*.154],.007,steel);
         for(const side of [-1,1]){
           box([pedal[0]+side*.031,pedal[1],s*.119],[.012,.022,.094],rubber);
           box([pedal[0],pedal[1],s*.119+side*.041],[.068,.022,.012],rubber);
         }
       }
-      if(!cargo)registerRoadBike(kind,bike,batches);
-      for(const [color,b] of batches){
+      for(const [node,batches] of sections)for(const [color,b] of batches){
+        if(node===handle)all.set(color,b);
         const g=new T.BufferGeometry();
         g.setAttribute('position',new T.Float32BufferAttribute(b.p,3));
         g.setAttribute('normal',new T.Float32BufferAttribute(b.n,3));g.setIndex(b.i);
@@ -1872,8 +2107,20 @@ async function main() {
           color,roughness:silver?.28:enamel?.31:.71,metalness:silver?.77:enamel?.23:.06
         }));
         const finish=cargo&&(color===teal||color===mudguard)?weathered(g,color):materials.get(color);
-        bike.add(new T.Mesh(g,finish));
+        const offset=node.position.clone();
+        if(node.parent===crankPivot)offset.add(crankPivot.position);
+        if(node!==bike)g.translate(-offset.x,-offset.y,-offset.z);
+        node.add(new T.Mesh(g,finish));
       }
+      let stand;
+      if(!cargo){
+        stand=hinge(-.324,.31,-.055);
+        const end=V(-.093,-.31,-.092);
+        const strut=new T.Mesh(new T.CylinderGeometry(.006,.008,end.length(),8),materials.get(alloy));
+        strut.quaternion.setFromUnitVectors(up,end.clone().normalize());strut.position.copy(end).multiplyScalar(.5);stand.add(strut);
+        const tip=new T.Mesh(new T.SphereGeometry(.011,8,6),materials.get(rubber));tip.position.copy(end);tip.position.y+=.008;stand.add(tip);
+      }
+      registerRoadBike(kind,bike,all,{wheels,shadow:shadowGroup,crank:crankPivot,pedals,head:handle,radius:R,stand});
     }
   }
   parkCycles();
@@ -5186,6 +5433,9 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     const performer=movement||(!playing&&staged);
     if(recalledFrame){
       actorVisibility(trackFlags);
+      for(const {kind,...data} of Object.values(recalledFrame.bikes||{})){
+        if(roadBikes.has(kind))showCycle(roadBikes.get(kind),{kind,...data});
+      }
       if(recalledFrame.office)showChair(recalledFrame.office);
       for(const {id,value:v} of recalledFrame.actors){
         const p=catalog[id];if(!p?.actor||trackFlags[id]?.off)continue;
@@ -5449,11 +5699,13 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       options.push([id,d-.54*aim+bonus]);
     }
     if(p.carry)return ['drop','drink'];
-    if(p.bikeKind)return p.bikeRelease||p.bikeApproach||p.bikeTime<1.20?[]:['park-'+p.bikeKind];
+    if(p.ride)return p.ride.mode==='ride'?['park-'+p.ride.kind]:[];
+    if(p.bikeKind)return ['park-'+p.bikeKind];
     for(const [kind,b] of roadBikes){
-      const target=b.bike.position.clone().add(new T.Vector3(.067,.92,0));
-      if(Math.abs(at.x-target.x)<.79&&at.z<target.z&&canWalk(target.x,target.z-.424))
-        add('lift-'+kind,target,1.06);
+      if(b.display.mode||cast.some(other=>other!==p&&other.ride?.kind===kind))continue;
+      const target=b.bike.position.clone().add(new T.Vector3(0,.89,0));
+      const [along]=bikeCoords(b.display,at.x,at.z);
+      if(Math.abs(along)<.89)add('lift-'+kind,target,1.19,-.24);
     }
     for(const id of ['chair','stool','ledge'])if(canSit(id,at)){
       const s=seatPos(id,at);s.y=id==='ledge'?0:.53;
@@ -5584,7 +5836,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   }
   function interact(id=actionsHere()[0]){
     if(!player)return;
-    if(!id&&player.bikeKind)return;
+    if(!id&&(player.bikeKind||player.ride))return;
     if(!id&&!studioOn&&!overview)notifyShot('行近單車、門口、座椅、水樽、燈飾或𨋢掣再撳 E');
     if(!id||studioOn||overview||seatMotion||exchange||pressTime||drinkTime)return;
     if(camera.userData.focus)changeFocus();
@@ -5597,7 +5849,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     else if(id==='drop'||id==='take')moveWater();
     else sitDown(id);
   }
-  const prompts={'lift-giant':'扶正 GIANT','lift-wine':'扶正酒紅單車','park-giant':'靠欄泊車','park-wine':'靠牆泊車',ledge:'坐門口台階',tree:'燈飾',lift:'撳𨋢',chair:'坐辦公椅',stool:'坐木凳',stand:'企起身',take:'拎水',drink:'飲水',drop:'放低水樽'};
+  const prompts={'lift-giant':'踩 GIANT','lift-wine':'踩酒紅單車','lift-cargo':'踩三輪車','park-giant':'落車泊好','park-wine':'落車泊好','park-cargo':'停泊三輪車',ledge:'坐門口台階',tree:'燈飾',lift:'撳𨋢',chair:'坐辦公椅',stool:'坐木凳',stand:'企起身',take:'拎水',drink:'飲水',drop:'放低水樽'};
   function actionLabel(i,id){
     if(i===0)return 'E · ';
     if(i===1)return id==='drink'?'⌘E / F · ':'⌘E · ';
@@ -5676,7 +5928,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     dirty=true;
   }
   function camActStep(v,dt){
-    if(v.bikeKind){advanceBike(v,dt);return}
+    if(v.ride||v.bikeKind){advanceBike(v,dt);return}
     rotateSeated(v,dt);
     if(v.seat&&(v.rise||v.sit<1)){
       v.sit=T.MathUtils.clamp(v.sit+(v.rise?-1:1)*dt/.62,0,1);
@@ -5724,22 +5976,22 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     }
     const id=studioActions()[0];
     if(id)studioAction(id);
-    else if(!actorTake().value.bikeKind)notifyShot('行近單車、門口、座椅、水樽、燈飾或𨋢掣再撳 E');
+    else if(!actorTake().value.bikeKind&&!actorTake().value.ride)notifyShot('行近單車、門口、座椅、水樽、燈飾或𨋢掣再撳 E');
   }
   function releasePlayer(){
-    if(player){letGo(player);placeActor(player)}
+    if(player){letGo(player);if(player.ride)player.ride={...player.ride,speed:0};placeActor(player)}
     player=null;freeView=null;gait=0;playerUI();
   }
   function switchTo(p){
     if(studioOn||overview||seatMotion||exchange||drinkTime||pressTime)return;
     if(!player&&camera.userData.focus)changeFocus();
     if(!player)freeView={at:camera.position.clone(),q:camera.quaternion.clone(),fov:standardFov,label:caption.textContent};
-    if(player){letGo(player);placeActor(player)}
+    if(player){letGo(player);if(player.ride)player.ride={...player.ride,speed:0};placeActor(player)}
     player=p;walking.speed=0;gait=0;stride=0;keys.clear();releaseStick();details.value='';
     if(player){
-      const v=p.seat?pos(p.x,p.y,p.seat==='ledge'?.81:p.seat==='chair'?1.09:1.25):safeSpot(pos(p.x,p.y,1.44+streetLevel(-p.y)));
+      const v=p.ride?pos(p.x,p.y,1.44+streetLevel(-p.y)):p.seat?pos(p.x,p.y,p.seat==='ledge'?.81:p.seat==='chair'?1.09:1.25):safeSpot(pos(p.x,p.y,1.44+streetLevel(-p.y)));
       p.x=v.x;p.y=-v.z;camera.position.copy(v);
-      camera.rotation.set(-.12,p.seat?rad(p.r):0,0,'YXZ');
+      camera.rotation.set(-.12,p.ride?p.ride.a-Math.PI/2:p.seat?rad(p.r):0,0,'YXZ');
       standardFov=59;caption.textContent=p.name;
       placeActor(p);
       if(!p.rig){notifyShot('載入 '+p.name+'…');void fetchActor(p)}
@@ -5811,7 +6063,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     if(!player||studioOn||overview||seatMotion||player.seat||pressTime||exchange){
       walking.speed=0;return;
     }
-    if(player.bikeKind){
+    if(player.bikeKind||player.ride){
       advanceBike(player,dt);walking.speed=0;
       camera.position.x=player.x;camera.position.z=-player.y;
       gait=player.gait||0;stride=player.stride||0;
@@ -6152,7 +6404,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       gl.style.cursor='';studio.scrollTop=0;
       if(walkReturn){
         const {at,forward,fov,label}=walkReturn;
-        const here=subject().seat?at:player?safeSpot(pos(player.x,player.y,at.y)):safeSpot(at);playerUI();
+        const here=subject().seat||player?.ride?at:player?safeSpot(pos(player.x,player.y,at.y)):safeSpot(at);playerUI();
         choose(player||visitor.seat?'resumeActor':'walk',[here,here.clone().add(forward),label,fov]);
       }else choose('front');
       if(document.activeElement?.closest?.('#studio'))document.activeElement.blur();
@@ -6781,6 +7033,7 @@ function enhanceStill({width:w,height:h,data}) {
   }
   function actorVisibility(flags){
     resetBikes();
+    for(const p of cast)if(p.ride&&roadBikes.has(p.ride.kind))showCycle(roadBikes.get(p.ride.kind),p.ride);
     for(const p of cast)if(p.rig)p.rig.visual.visible=!flags?.[p.id]?.off;
     if(holder?.id&&holder!==visitor&&!exchange)waterRoot.visible=!flags?.[holder.id]?.off;
     if(!holder&&!exchange&&!placed&&waterRoot.visible){
@@ -6844,7 +7097,7 @@ function enhanceStill({width:w,height:h,data}) {
       if(candidate.start<=t+1e-7&&(!e||candidate.start>e.start))e=candidate;
     }
     e??=first;
-    if(!e)return {x:p.x,y:p.y,r:p.r,pose:p.pose,stride:0,gait:0};
+    if(!e)return {x:p.x,y:p.y,r:p.r,pose:p.pose,ride:p.ride,stride:0,gait:0};
     const path=e.path,ended=t>=e.end;
     t=sourceAt(e,Math.max(t,e.start)).s;
     let lo=0,hi=path.length;
@@ -6859,7 +7112,7 @@ function enhanceStill({width:w,height:h,data}) {
     }
     const bike=a.bikeKind?{bikeKind:a.bikeKind,bikeApproach:a.bikeApproach,bikeRelease:a.bikeRelease,
       bikeTime:a.bikeApproach&&!b.bikeApproach?a.bikeTime:mix('bikeTime')}:{};
-    return {...bike,office:chair,joints,seat:a.seat,drive:mix('drive'),sit:mix('sit'),origin:a.origin,goal:a.goal,carry:!!a.carry,sip:mix('sip'),press:mix('press'),button:a.button,bottle:a.bottle,x:mix('x'),y:mix('y'),r:a.r+((b.r-a.r+540)%360-180)*u,
+    return {...bike,ride:sampleRide(a.ride,b.ride,u),parked:a.parked,office:chair,joints,seat:a.seat,drive:mix('drive'),sit:mix('sit'),origin:a.origin,goal:a.goal,carry:!!a.carry,sip:mix('sip'),press:mix('press'),button:a.button,bottle:a.bottle,x:mix('x'),y:mix('y'),r:a.r+((b.r-a.r+540)%360-180)*u,
       stride:mix('stride'),gait:ended?0:mix('gait'),pose:a.pose};
   }
   function staticRole(list,stage){
@@ -6883,6 +7136,17 @@ function enhanceStill({width:w,height:h,data}) {
     const seated=Object.values(roles).find(s=>s.value.seat==='chair'&&!list?.some(e=>e.actor===s.id));
     const next=recording?.value.office||current||seated?.value.office||office;
     if(visibleChair!==next)showChair(next);
+    const parked=new Map();
+    function collect(value,at){
+      for(const [kind,q] of Object.entries(value?.parked||{})){
+        if(roadBikes.has(kind)&&(!parked.has(kind)||at>=parked.get(kind).at))parked.set(kind,{at,q});
+      }
+    }
+    for(const role of Object.values(roles))if(!flags?.[role.id]?.off&&!list?.some(e=>e.actor===role.id))collect(role.value,-Infinity);
+    for(const e of list||[])if(e.start<=t&&!flags?.[e.actor]?.off&&e.path.at(-1)?.parked)
+      collect(eventPose([e],catalog[e.actor],t),e.start);
+    collect(recording?.value,Infinity);
+    for(const [kind,{q}] of parked)showCycle(roadBikes.get(kind),q);
     for(const p of cast){
       const liveRole=recording?.p===p;
       const hasEvents=list?.some(e=>e.actor===p.id);
@@ -7162,7 +7426,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(bar)bar.style.width=100*(t-movement.start)/timeline()+'%';
   }
   function stepPerformer({value:v,p,view},dt){
-    if(v.seat||v.bikeKind){v.speed=0;return}
+    if(v.seat||v.bikeKind||v.ride){v.speed=0;return}
     locomotion(v,p,view.rotation.y,dt);
   }
   function finishMovement(){
@@ -7762,11 +8026,11 @@ function enhanceStill({width:w,height:h,data}) {
   const sceneVersion=1;
   function sceneState(){
     const actors=cast.map(p=>({
-      id:p.id,x:p.x,y:p.y,r:p.r,pose:p.pose,lastPose:p.lastPose,
+      id:p.id,x:p.x,y:p.y,r:p.r,pose:p.pose,lastPose:p.lastPose,ride:p.ride,
       seat:p.seat??null,seatX:p.seatX,drive:p.drive||0,sit:p.sit||0,carry:!!p.carry,sip:p.sip||0,
       returnPoint:p.returnPoint?.toArray(),returnQ:p.returnQ?.toArray()
     }));
-    return {version:sceneVersion,actors,treeLit:tree.lit,props:items.filter(p=>!p.actor).map(({id,x,y,r})=>({id,x,y,r})),
+    return {version:sceneVersion,bikes:bikePlacement(),actors,treeLit:tree.lit,props:items.filter(p=>!p.actor).map(({id,x,y,r})=>({id,x,y,r})),
       holder:holder===visitor?'visitor':holder?.id,placed:placed?.toArray()};
   }
   function restoreScene(state){
@@ -7775,7 +8039,8 @@ function enhanceStill({width:w,height:h,data}) {
     for(const {id,x,y,r} of state.props||[]){
       const p=catalog[id];if(p&&!p.actor)Object.assign(p,{x,y,r});
     }
-    for(const p of cast)letGo(p);
+    restoreBikes(state.bikes);
+    for(const p of cast){letGo(p);delete p.ride}
     for(const {id,returnPoint,returnQ,...value} of state.actors){
       const p=catalog[id];if(!p?.actor)continue;
       Object.assign(p,value);
@@ -7794,7 +8059,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(recalledFrame)return recalledFrame;
     const t=countdown?.start??positionTime(),performer=movement||(!playing&&staged)||staticRole(events,parkedStage);
     const actors=cast.map(p=>{
-      const base={x:p.x,y:p.y,r:p.r,pose:p.pose,seat:p.seat,drive:p.drive||0,sit:p.sit,carry:p.carry,sip:p.sip,stride:0,gait:0};
+      const base={ride:p.ride,x:p.x,y:p.y,r:p.r,pose:p.pose,seat:p.seat,drive:p.drive||0,sit:p.sit,carry:p.carry,sip:p.sip,stride:0,gait:0};
       const value=trackFlags[p.id]?.off?base:performer?.p===p?performer.value:
         events.some(e=>e.actor===p.id)?eventPose(events,p,t):staticRoles[p.id]?.value||base;
       return {id:p.id,value:{...value,pose:rec&&filmPoses.has(p)?filmPoses.get(p):value.pose}};
@@ -7807,7 +8072,7 @@ function enhanceStill({width:w,height:h,data}) {
       lens.manual=true;lens.yaw=-T.MathUtils.radToDeg(cineCam.rotation.y);
       lens.pitch=T.MathUtils.radToDeg(cineCam.rotation.x);lens.bank=-T.MathUtils.radToDeg(cineCam.rotation.z);
     }
-    return {t,actors,lens,office:chairState(visibleChair)};
+    return {bikes:Object.fromEntries([...roadBikes].map(([k,b])=>[k,b.display])),t,actors,lens,office:chairState(visibleChair)};
   }
   function releaseFrame(){if(recalledFrame){recalledFrame=null;dirty=true}}
   for(const type of ['pointerdown','keydown','wheel','input'])window.addEventListener(type,e=>{
@@ -8809,7 +9074,7 @@ function enhanceStill({width:w,height:h,data}) {
   // and transient actions such as drinking are not edits to the scene.
 
   function worldState(){
-    return {office:chairState(office),people:cast.map(({x,y,r,pose,lastPose})=>({x,y,r,pose,lastPose})),lights:{...lighting},
+    return {bikes:bikePlacement(),office:chairState(office),people:cast.map(({x,y,r,pose,lastPose,ride})=>({x,y,r,pose,lastPose,ride})),lights:{...lighting},
       festive,festiveLit,seasonTree,treeLit:tree.lit,air:airWanted};
   }
   function finishWorld(){
@@ -8830,7 +9095,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(!from.length)return;
     keys.clear();releaseStick();stride=gait=0;
     to.push(worldState());const v=from.pop();
-    Object.assign(office,v.office);showChair();
+    restoreBikes(v.bikes);Object.assign(office,v.office);showChair();
     cast.forEach((p,i)=>{Object.assign(p,v.people[i]);placeActor(p)});
     if(player)camera.position.set(player.x,1.44+streetLevel(-player.y),-player.y);
     tree.lit=v.treeLit;season(v.festive,v.festiveLit,v.seasonTree);treeLights(0);
