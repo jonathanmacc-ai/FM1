@@ -1787,22 +1787,41 @@ async function main() {
   parkCycles();
 
 
-  // The corridor wall behind the photographer, including its attached fittings.
-  const oppositeWall=geometry.children.filter(o=>o.visible&&/^(Market passage opposite masonry|Worn corridor kickboard|Wall mounted corridor rail|Short rail wall bracket|Recessed passage masonry|Market service door|Service door (?:top trim|edge|handle)|Market passage ceiling return|Market reveal return|Market recess under soffit)/.test(o.name));
-
-  // The west extension has an exposed end when filming past the removed entrance wall.
-  const wingWall=geometry.children.filter(o=>o.visible&&/^Market (?:wing wall|wing skirting|handrail extension|handrail return|bracket)(?:\.|$)/.test(o.name));
-  const wingBounds=new T.Box3(),wingRay=new T.Ray(),wingHit=new T.Vector3();
-  for(const o of wingWall)if(o.name.startsWith("Market wing wall"))wingBounds.expandByObject(o);
-  function cutWing(cam){
-    if(!wingWall.length)return false;
-    const {x,z}=cam.position;
-    if(z>=wingBounds.min.z-.26||x>=wingBounds.max.x)return true;
-    // From inside the wing keep the side wall unless shooting straight into it.
-    wingRay.origin.copy(cam.position);
-    cam.getWorldDirection(wingRay.direction);
-    return !!wingRay.intersectBox(wingBounds,wingHit);
+  // FM1 corridor. A sightline or a close-up is not a cutaway. Test each
+  // solid separately so the air in the recessed doorway stays outside.
+  const wallParts=new Set(),wallSections=[];
+  function addWallSection(solids,fittings=[]){
+    const parts=[...solids,...fittings];
+    for(const part of parts)wallParts.add(part);
+    wallSections.push({parts,volumes:solids.map(o=>new T.Box3().setFromObject(o))});
   }
+  const corridorParts=re=>geometry.children.filter(o=>re.test(o.name));
+  const rails=corridorParts(/^(Worn corridor kickboard|Wall mounted corridor rail|Short rail wall bracket)/);
+  for(const wall of corridorParts(/^Market passage opposite masonry/)){
+    const bounds=new T.Box3().setFromObject(wall);
+    addWallSection([wall],rails.filter(o=>{
+      const x=new T.Box3().setFromObject(o).getCenter(new T.Vector3()).x;
+      return x>=bounds.min.x&&x<=bounds.max.x;
+    }));
+  }
+  addWallSection(corridorParts(/^Market wing wall/),
+    corridorParts(/^Market (?:wing skirting|handrail extension|handrail return|bracket)(?:\.|$)/));
+  addWallSection(corridorParts(/^(Recessed passage masonry|Market service door)/),
+    corridorParts(/^Service door (?:top trim|edge|handle)/));
+  for(const piece of corridorParts(/^Market (?:reveal return|passage ceiling return|recess under soffit)/)){
+    addWallSection([piece]);
+  }
+  function corridorMask(eye){
+    const hidden=[];
+    for(const {parts,volumes} of wallSections){
+      if(volumes.some(box=>box.containsPoint(eye))){
+        for(const part of parts)if(part.visible)hidden.push(part);
+      }
+    }
+    return hidden;
+  }
+  // End FM1 corridor.
+
 
   const cutaway = overheadCutaway(geometry);
   const planHidden = geometry.children.filter(obj => {
@@ -4624,10 +4643,10 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   const closeRay=new T.Raycaster(),lensBox=new T.Box3(),probe=new T.Vector2();
   function lensMask(cam){
     cam.updateMatrixWorld(true);
-    const candidates=[],masked=cutWing(cam)?wingWall.filter(o=>o.visible):[];
+    const candidates=[],masked=corridorMask(cam.position);
     geometry.updateMatrixWorld();
     geometry.traverseVisible(m=>{
-      if(!m.isMesh||m.material.transparent||/^(FM1 floor|Patterned original stall floor|Market passage floor)/.test(m.parent.name))return;
+      if(!m.isMesh||wallParts.has(m.parent)||m.material.transparent||/^(FM1 floor|Patterned original stall floor|Market passage floor)/.test(m.parent.name))return;
       if(!m.geometry.boundingBox)m.geometry.computeBoundingBox();
       if(lensBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld).distanceToPoint(cam.position)<.17)candidates.push(m);
     });
@@ -5998,7 +6017,6 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     camDrag=null;swivel=null;keys.clear();
 
     if(playing)stopShot();
-    for(const wall of oppositeWall)wall.visible=!on;
     actorVisibility(on?trackFlags:{});
     focusGuide.open=false;
     (on?$('monitor'):host).append(focusGuide);
