@@ -1347,7 +1347,7 @@ async function main() {
           }
         }
       }else{
-        // Step-through delivery trike with tall swept bars, rear axle and an open-backed delivery bed.
+        // Step-through delivery trike with tall swept bars, rear axle and a flat delivery platform.
         rod([.416,.529,0],head,.023,teal);
         tube([crank,[.131,.311,0],[.274,.437,0],[.4,.579,0]],.026,teal);
         tube([[-.142,.445,0],[.062,.442,0],[.213,.456,0],[.277,.447,0]],.011,teal);
@@ -1357,8 +1357,7 @@ async function main() {
         for(const s of [-1,1]){
           tube([[front,R,.047*s],[.53,.32,.04*s],[.433,.5,.038*s],[.414,.54,.018*s]],.015,teal);
           rod([-.071,.285,.026*s],[rear,R,.212*s],.016,teal);
-          rod([-.19,.551,.012*s],[rear,R,.19*s],.014,teal);
-          rod([-.225,.593,0],[-.405,.727,.24*s],.01,teal);
+          rod([-.19,.551,.012*s],[-.346,.328,.174*s],.014,teal);
           tube([[.338,.754,0],[.337,.779,.087*s],[.35,1.006,.212*s],[.323,1.062,.235*s],[.233,1.061,.264*s]],.014,alloy);
           rod([.286,1.062,.251*s],[.133,1.061,.306*s],.017,grip);
           tube([[.278,1.057,.249*s],[.272,1.026,.308*s],[.176,1.022,.341*s]],.006,steel);
@@ -1368,23 +1367,13 @@ async function main() {
         rod([.351,.678,0],[.346,.705,0],.021,steel);
         oval([.297,1.082,-.251],[.029,.021,.029],0xfa64ac);
         rod([.297,1.055,-.251],[.297,1.066,-.251],.028,dark);
-        // The rear is open so the boxes can slide out. The side rails stop at the mudguards.
-        const a=-1.034,b=-.346,w=.274,lo=.336,hi=.737,deck=lo+.011;
+        // Open flatbed with both support beams below the deck.
+        const a=-1.034,b=-.346,lo=.336,deck=lo+.011;
         box([(a+b)/2,lo,0],[b-a,.022,.558],teal);
         box([a+.008,lo-.014,0],[.019,.023,.566],teal);
         for(const s of [-1,1]){
-          const z=s*w;
-          rod([b,lo,z],[b,hi,z],.013,teal);
-          rod([a,lo,z],[a,hi,z],.012,teal);
-          rod([b,hi-.047,z],[b,hi-.024,z],.0133,rust);
-          for(let j=1;j<13;j++){
-            const x=a+(b-a)*j/13;
-            rod([x,lo,z],[x,hi,z],.0022,teal);
-          }
-          for(let j=0;j<=7;j++){
-            const y=lo+(hi-lo)*j/7;
-            rod([a,y,z],[b,y,z],j===0||j===7?.009:.0022,teal);
-          }
+          box([(a+b)/2,lo-.025,.174*s],[b-a-.026,.028,.024],teal);
+          box([rear,R+.026,.174*s],[.066,.048,.038],dark);
           const guard=new T.TorusGeometry(.28,.013,8,30,2.63);
           guard.scale(1,1,2.66).rotateZ(.25);part(guard,0x494546,[rear,R,s*.337]);
           for(const end of [-1,1]){
@@ -1393,12 +1382,10 @@ async function main() {
           }
           box([rear-.27,.37,s*.337],[.012,.022,.049],0xb72a24);
         }
-        for(const y of [lo,lo+.137,lo+.27,hi])rod([b,y,-w],[b,y,w],.01,teal);
         for(let k=0;k<44;k++){
           const t=k*.381966%1;
           box([a+.022+t*.641,deck+.0002,.231*Math.sin(27*k)],[.014+.041*t,.001,.003],k%2?rust:alloy);
         }
-        for(let k=0;k<8;k++)rod([a+.036+k*.084,hi,w],[a+.048+k*.084,hi,w],.0094,rust);
         // Small painted carton labels. All artwork is drawn locally, no video frames or downloads.
         function carton(x,z,depth,width,height,lamb){
           const paper=lamb?0x799a4a:0xe8e4d6,edge=lamb?0x536d35:0xc2bca7;
@@ -1447,7 +1434,6 @@ async function main() {
         for(const y of [tinBase,tinBase+.111])rod([-.825,y,-.137],[-.825,y+.005,-.137],.074,steel);
         for(const y of [.017,.084])rod([-.825,tinBase+y,-.137],[-.825,tinBase+y+.006,-.137],.0725,0xeab351);
         oval([-.897,tinBase+.053,-.137],[.002,.021,.037],0xffefc4);
-        tube([[-.21,.614,-.013],[-.276,.638,-.068],[-.364,.7,-.071],[-.351,.767,-.045]],.022,grip);
       }
       // Seat clamp and rails, narrow racing saddle or wide sprung trike seat.
       const seat=cargo?.838:giant?.932:.957;
@@ -5465,6 +5451,46 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       masked.forEach(o=>o.visible=true);
     }
   }
+  // BEGIN PostOfficeCam/still.mjs
+// Still-only pass on an sRGB ImageData copy. Three luminance rows keep
+// the neighbours unmodified without allocating a second full-size image.
+function enhanceStill({width:w,height:h,data}) {
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w<1 || h<1 ||
+      !(data instanceof Uint8ClampedArray) || data.length!==4*w*h)
+    throw new TypeError('Expected 8-bit RGBA image data');
+  let above=new Float32Array(w), row=new Float32Array(w), below=new Float32Array(w);
+  function read(y,dst) {
+    for(let x=0,i=y*w*4;x<w;x++,i+=4)
+      dst[x]=(54*data[i]+183*data[i+1]+19*data[i+2])/256;
+  }
+  read(0,row);
+  above.set(row);
+  for(let y=0;y<h;y++){
+    if(y+1<h) read(y+1,below);
+    else below.set(row);
+    for(let x=0,i=y*w*4;x<w;x++,i+=4){
+      if(!data[i+3]) continue;
+      const l=row[x], t=l/255;
+      const local=(above[x]+below[x]+row[x?x-1:x]+row[x+1<w?x+1:x])*.25;
+      const diff=l-local;
+      // Lift deep shadows and roll off bright surfaces. Limit detail on
+      // high-contrast silhouettes, lettering and specular edges.
+      const detail=.65*diff/(1+diff*diff/324);
+      const tone=4*t*(1-t)*(12-18*t);
+      const gain=.052*4*t*(1-t);
+      for(let c=i;c<i+3;c++) data[c]+=tone+detail+(data[c]-l)*gain;
+    }
+    const spare=above;above=row;row=below;below=spare;
+  }
+}
+  // END PostOfficeCam/still.mjs
+  const stillControls=[$('enhanceWalk'),$('enhanceCam')];
+  let stillEnhancement=false;
+  for(const control of stillControls)control.onclick=()=>{
+    stillEnhancement=!stillEnhancement;
+    for(const b of stillControls)b.setAttribute('aria-pressed',String(stillEnhancement));
+    notifyShot(stillEnhancement?'相片增強已開 · 只套用到截圖':'相片增強已關 · 保留原圖');
+  };
   function captureStill(){
     const output=document.createElement('canvas');
     const pic=output.getContext('2d',{alpha:false});
@@ -5489,7 +5515,14 @@ function mountActorVisibility({trigger, panel, actors, change}) {
         output.width=gl.width;output.height=gl.height;pic.drawImage(gl,0,0);
       }
       const a=document.createElement('a');
-      a.download='FM1-'+(studioOn?'Camera':'View')+'-'+Date.now()+'.png';
+      // Work only on the detached photo, after restoring the live renderer.
+      if(stillEnhancement){
+        const pixels=pic.getImageData(0,0,output.width,output.height);
+        enhanceStill(pixels);
+        pic.putImageData(pixels,0,0);
+      }
+      const enhanced=stillEnhancement;
+      a.download='FM1-'+(studioOn?'Camera':'View')+(enhanced?'-Enhanced-':'-')+Date.now()+'.png';
       if(mobile){
         output.toBlob(blob=>blob?reviewFile(blob,a.download):notifyShot('請再試一次'),'image/png');
         dirty=true;return;
@@ -5499,7 +5532,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
         a.href=URL.createObjectURL(blob);
         document.body.append(a);a.click();a.remove();
         setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-        notifyShot('已匯出 PNG · '+output.width+' × '+output.height);
+        notifyShot((enhanced?'已匯出增強 PNG · ':'已匯出 PNG · ')+output.width+' × '+output.height);
       },'image/png');
     }catch{notifyShot('截圖失敗，請再試一次。')}
     dirty=true;
