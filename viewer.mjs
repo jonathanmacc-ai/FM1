@@ -180,7 +180,7 @@ const pos = (x, y, z) => new T.Vector3(x, z, -y);
 const parkedCycles=[
   {kind:'giant',x:-2.79,z:2.556,lean:.064},
   {kind:'wine',x:-4.64,z:2.595,lean:.041},
-  {kind:'cargo',x:-6.65,z:2.455,lean:0}
+  {kind:'cargo',x:-6.77,z:2.431,lean:0}
 ];
 const views = {
   bike:innerWidth<innerHeight
@@ -188,8 +188,9 @@ const views = {
     :[pos(-4.52,-.32,1.02),pos(-4.72,-2.50,.32),'左邊欄杆 · 三部車',T.MathUtils.radToDeg(2*Math.atan(1.42/Math.max(1.12,innerWidth/innerHeight)))],
   giant:[pos(-2.19,-.61,.77),pos(-2.79,-2.55,.29),'紅白 GIANT',mobile?62:42],
   wine:[pos(-4.19,-.56,.75),pos(-4.65,-2.59,.26),'酒紅單車',mobile?62:42],
-  cargo:[pos(-5.20,-.57,1.01),pos(-6.42,-2.45,.225),'青綠送貨三輪車',mobile?55:44],
-  delivery:[pos(-4.66,-1.89,.685),pos(-5.78,-2.451,.267),'三輪車 · 送貨紙箱',mobile?56:39],
+  cargo:[pos(-5.20,-.47,.859),pos(-6.51,-2.425,.236),'青綠送貨三輪車',mobile?55:43],
+  delivery:[pos(-5.345,-2.426,.449),pos(-5.967,-2.431,.22),'三輪車 · 送貨紙箱',mobile?74:49],
+  profileTrike:[pos(-6.573,-.31,.335),pos(-6.573,-2.431,.27),'三輪車 · 側面',mobile?62:42],
   front: [pos(0,-2.64,1.00), pos(0,1.33,1.02), '街市走廊', mobile?77:61],
   sign: [pos(0,-2.58,2.06), pos(0,-.215,3.015), '門口招牌', 49],
   inside: [pos(.15,.43,1.57), pos(.15,4.04,1.48), '舖內'],
@@ -968,8 +969,12 @@ function distanceTo(p,x,y) {
 function canWalk(x,z,filming=false){
   if(filming&&z>=2.53&&z<=7.5&&x>=-3.9&&x<=3.7)return true;
   const y=-z;
-  if(!filming && z>2 && parkedCycles.some(({x:cx,z:cz,kind})=>
-    Math.abs(x-cx)<(kind==='cargo'?1.10:.98) && z>cz-(kind==='cargo'?.46:.39)))return false;
+  if(!filming && z>2 && parkedCycles.some(({x:cx,z:cz,kind})=>{
+    // Leave room to see the flatbed past the road bike's narrow rear wheel.
+    const rearWheel=kind==='wine' && x<cx-.46;
+    const clearance=kind==='cargo' ? .46 : rearWheel ? .156 : .39;
+    return Math.abs(x-cx)<(kind==='cargo' ? 1.19 : .98) && z>cz-clearance;
+  }))return false;
   if(festive&&seasonTree&&!tree.enabled&&Math.hypot(x+1.61,z-.83)<.44)return false;
   if(x < -7.70){
     if(x < -8.34)return x>-11.974 && Math.abs(y+1.74)<1.825;
@@ -1205,11 +1210,11 @@ async function main() {
   sceneData=null;
   scene.add(geometry);findTreads(geometry);
   // Three static, full-scale bikes. Build in local metres, along +X.
-  // Batch tubes, spokes and basket wires into one indexed surface per finish.
+  // Batch tubes, spokes and wheel guards into one indexed surface per finish.
   function parkCycles(){
     const V=(...a)=>new T.Vector3(...a),up=V(0,1,0),tau=2*Math.PI;
     const steel=0xd3d6d6,alloy=0x868b8e,rubber=0x19191d,grip=0x252528,dark=0x37343a,
-      white=0xf3f3e9,red=0xd7132c,wine=0x831124,teal=0x008d8b,rust=0x794832;
+      white=0xf3f3e9,red=0xd7132c,wine=0x831124,teal=0x0b9985,rust=0x794832;
     const materials=new Map();
     const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
     const ctx=canvas.getContext('2d'),fade=ctx.createRadialGradient(32,32,0,32,32,32);
@@ -1266,9 +1271,69 @@ async function main() {
         g.computeVertexNormals();
         bike.add(new T.Mesh(g,new T.MeshStandardMaterial({map:tex,transparent:true,depthWrite:false,roughness:.4})));
       }
+      const mudguard=0x484240;
+      let seed=1437;
+      function random(){
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        return seed/4294967296;
+      }
+      function printSurface(width,height,draw,roughness=.9){
+        const c=document.createElement('canvas');
+        c.width=width;c.height=height;
+        draw(c.getContext('2d'),width,height);
+        const map=new T.CanvasTexture(c);
+        map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
+        return new T.MeshStandardMaterial({map,roughness});
+      }
+      function panel(at,width,height,mat,yaw=0,pitch=0){
+        const m=new T.Mesh(new T.PlaneGeometry(width,height),mat);
+        m.rotation.set(pitch,yaw,0);m.position.set(...at);bike.add(m);
+      }
+      function flecks(p,w,h,count,colors,size){
+        for(let i=0;i<count;i++){
+          p.fillStyle=colors[i%colors.length];
+          const x=random()*w,y=random()*h,r=.3+random()**3*size;
+          p.fillRect(x,y,r,r*(.25+random()));
+        }
+      }
+      function wear(p,w,h,n){
+        for(let j=0;j<n;j++){
+          const x=w*random(),y=h*random(),r=2+random()**3*21;
+          for(let i=0;i<34;i++){
+            const v=random()*r*.41;
+            p.fillStyle=['#7864537f','#a9b3ab99','#493e3899','#979e91aa'][i%4];
+            p.fillRect(x+(random()+random()-1)*r,y+(random()+random()-1)*r*.72,v,v*.66);
+          }
+        }
+        flecks(p,w,h,9000,['#381f1429','#fff7df23','#23352e30'],2.4);
+      }
+      // Project the same chipped paint over every welded joint in local metres.
+      function weathered(g,color){
+        const pos=g.attributes.position,uv=new Float32Array(2*pos.count);
+        for(let i=0;i<pos.count;i++){
+          uv[i*2]=1.8*(pos.getX(i)+.73*pos.getZ(i));
+          uv[i*2+1]=1.8*(pos.getY(i)-.84*pos.getZ(i));
+        }
+        g.setAttribute('uv',new T.BufferAttribute(uv,2));
+        const f=printSurface(512,512,(p,w,h)=>{
+          p.fillStyle=color===teal?'#12ad96':'#484444';p.fillRect(0,0,w,h);
+          wear(p,w,h,color===teal?86:140);
+        },.55);
+        f.map.wrapS=f.map.wrapT=T.RepeatWrapping;f.metalness=.22;
+        return f;
+      }
       function wheel(cx,cz,R,rear){
         const center=[cx,R,cz],t=cargo?.024:.0135,deep=!giant&&rear&&!cargo;
         hoop(center,R-t,t,rubber);
+        if(cargo){
+          // Stagger the two chevron rows, leaving a shallow centre groove.
+          for(let j=0;j<56;j++)for(const s of [-1,1]){
+            const angle=(j+.18*s)*tau/56;
+            const lug=new T.BoxGeometry(.005,.011,.021).rotateX(.52*s)
+              .translate(R-.002,0,s*.009).rotateZ(angle);
+            part(lug,grip,center);
+          }
+        }
         if(!giant&&!rear&&!cargo)hoop(center,R-.019,.0137,0xf4deb1);
         hoop(center,R-2*t-.004,.006,steel);
         const inner=R-2*t-(deep?.043:.019);
@@ -1288,11 +1353,11 @@ async function main() {
         rod([cx,R+inner,cz],[cx,R+inner-.021,cz],.0026,steel);
         shade(cx,cz,.44,.143);
       }
-      const R=cargo?.26:.339,front=cargo?.62:.505,rear=cargo?-.685:-.50;
+      const R=cargo?.26:.339,front=cargo?.641:.505,rear=cargo?-.763:-.50;
       wheel(front,0,R,false);
       if(cargo){
-        for(const side of [-1,1])wheel(rear,.337*side,R,true);
-        rod([rear,R,-.347],[rear,R,.347],.018,dark);
+        for(const side of [-1,1])wheel(rear,.363*side,R,true);
+        rod([rear,R,-.371],[rear,R,.371],.018,dark);
       }else wheel(rear,0,R,true);
       const crank=[-.071,.285,0],post=[-.218,cargo?.608:.788,0];
       const fork=[.387,cargo?.597:.714,0],head=[.346,cargo?.693:.825,0];
@@ -1347,96 +1412,216 @@ async function main() {
           }
         }
       }else{
-        // Step-through delivery trike with tall swept bars, rear axle and a flat delivery platform.
+        // Low step-through frame, black swept bars, silver brake levers and enclosed drive.
         rod([.416,.529,0],head,.023,teal);
-        tube([crank,[.131,.311,0],[.274,.437,0],[.4,.579,0]],.026,teal);
-        tube([[-.142,.445,0],[.062,.442,0],[.213,.456,0],[.277,.447,0]],.011,teal);
+        tube([crank,[.084,.282,0],[.178,.31,0],[.26,.386,0],[.409,.562,0]],.032,teal);
+        tube([[-.129,.48,0],[.037,.452,0],[.167,.446,0],[.277,.413,0]],.011,teal);
         rod(crank,post,.018,teal);
-        rod([.151,.325,-.001],[.405,.574,-.001],.025,teal);
-        decal([.38,.55,0],[.183,.357,0],.0264,'VELOCE','#ffffff');
+        rod([.36,.65,0],[.337,.742,0],.017,dark);
+        rod([.351,.679,0],[.346,.705,0],.022,steel);
+        rod([.337,.732,-.055],[.337,.732,.055],.018,grip);
         for(const s of [-1,1]){
-          tube([[front,R,.047*s],[.53,.32,.04*s],[.433,.5,.038*s],[.414,.54,.018*s]],.015,teal);
-          rod([-.071,.285,.026*s],[rear,R,.212*s],.016,teal);
-          rod([-.19,.551,.012*s],[-.346,.328,.174*s],.014,teal);
-          tube([[.338,.754,0],[.337,.779,.087*s],[.35,1.006,.212*s],[.323,1.062,.235*s],[.233,1.061,.264*s]],.014,alloy);
-          rod([.286,1.062,.251*s],[.133,1.061,.306*s],.017,grip);
-          tube([[.278,1.057,.249*s],[.272,1.026,.308*s],[.176,1.022,.341*s]],.006,steel);
-          tube([[.272,1.038,.254*s],[.414,.928,.132*s],[.374,.715,.06*s],[.44,.514,.035*s]],.003,rubber);
-        }
-        rod([.361,.647,0],[.338,.755,0],.017,rust);
-        rod([.351,.678,0],[.346,.705,0],.021,steel);
-        oval([.297,1.082,-.251],[.029,.021,.029],0xfa64ac);
-        rod([.297,1.055,-.251],[.297,1.066,-.251],.028,dark);
-        // Open flatbed with both support beams below the deck.
-        const a=-1.034,b=-.346,lo=.336,deck=lo+.011;
-        box([(a+b)/2,lo,0],[b-a,.022,.558],teal);
-        box([a+.008,lo-.014,0],[.019,.023,.566],teal);
-        for(const s of [-1,1]){
-          box([(a+b)/2,lo-.025,.174*s],[b-a-.026,.028,.024],teal);
-          box([rear,R+.026,.174*s],[.066,.048,.038],dark);
-          const guard=new T.TorusGeometry(.28,.013,8,30,2.63);
-          guard.scale(1,1,2.66).rotateZ(.25);part(guard,0x494546,[rear,R,s*.337]);
-          for(const end of [-1,1]){
-            rod([rear,R,s*.369],[rear+end*.25,R+.108,s*.366],.0045,alloy);
-            rod([rear+end*.25,R+.108,s*.366],[rear+end*.25,R+.108,s*.31],.0045,alloy);
+          tube([[front,R,.047*s],[.551,.325,.041*s],[.457,.478,.037*s],[.415,.546,.017*s]],.014,teal);
+          tube([[.338,.732,.033*s],[.337,.751,.094*s],[.35,.806,.126*s],
+                [.35,1.042,.215*s],[.326,1.081,.241*s],[.235,1.083,.281*s]],.012,grip);
+          rod([.282,1.082,.26*s],[.151,1.081,.311*s],.017,rubber);
+          for(let i=0;i<10;i++){
+            const gripAt=t=>[.282-.131*t,1.082-.001*t,(.26+.051*t)*s];
+            rod(gripAt(i/10),gripAt(i/10+.024),.018,grip);
           }
-          box([rear-.27,.37,s*.337],[.012,.022,.049],0xb72a24);
+          rod([.295,1.082,.254*s],[.279,1.082,.26*s],.019,steel);
+          tube([[.291,1.081,.255*s],[.314,1.043,.283*s],[.224,1.04,.336*s],[.187,1.036,.351*s]],.005,steel);
+          tube([[.304,1.043,.267*s],[.438,.956,.135*s],[.386,.74,.062*s],[.45,.507,.04*s]],.0028,rubber);
         }
-        for(let k=0;k<44;k++){
-          const t=k*.381966%1;
-          box([a+.022+t*.641,deck+.0002,.231*Math.sin(27*k)],[.014+.041*t,.001,.003],k%2?rust:alloy);
+        oval([.3,1.102,-.24],[.026,.018,.026],alloy);
+        rod([.3,1.079,-.24],[.3,1.095,-.24],.024,grip);
+        rod([.42,.526,-.042],[.42,.526,.042],.011,alloy);
+        for(const s of [-1,1])rod([.42,.526,.04*s],[.472,.444,.037*s],.006,steel);
+        // Chain case on the drive side.
+        rod([-.071,.285,-.072],[-.071,.285,-.081],.102,grip);
+        rod([-.071,.285,-.081],[-.071,.285,-.084],.084,dark);
+        tube([[rear,.296,-.073],[-.45,.335,-.073],[-.169,.365,-.073],[-.071,.375,-.073]],.017,grip);
+        const a=-1.13,b=-.321,lo=.314,deck=lo+.011,zRail=.292;
+        box([(a+b)/2,lo,0],[b-a,.022,.613],teal);
+        box([a+.008,lo-.013,0],[.019,.022,.615],teal);
+        // Weathered loading floor. The back edge is intentionally unobstructed.
+        const floorPaint=printSurface(768,576,(p,w,h)=>{
+          p.fillStyle='#23ac91';p.fillRect(0,0,w,h);
+          wear(p,w,h,690);
+          for(let i=0;i<95;i++){
+            const x=random()*w,y=random()*h;
+            p.strokeStyle=['#c6c0a892','#4234277d','#6c706681'][i%3];p.lineWidth=.5+random()*1.2;
+            p.beginPath();p.moveTo(x,y);p.lineTo(x+random()*160-65,y+random()*98-42);p.stroke();
+          }
+          // Contact shadow under the freight and along the inside of the deck.
+          p.shadowBlur=17;p.shadowColor='#16281f';
+          p.fillStyle='#384035';p.fillRect(326,33,389,233);p.fillRect(267,272,440,272);
+          p.shadowBlur=0;p.strokeStyle='#4d362ca1';p.lineWidth=6;p.strokeRect(0,0,w,h);
+        },.66);
+        panel([(a+b)/2,deck+.0003,0],b-a,.612,floorPaint,0,-Math.PI/2);
+        // Single upright headboard with a central brace. No longitudinal top rails.
+        const x0=b-.008;
+        tube([[x0,deck,-zRail],[x0,.42,-zRail],[x0,.656,-zRail],[x0,.71,-.28],[x0,.74,-.234],[x0,.74,-.178],
+              [x0,.74,.178],[x0,.74,.234],[x0,.71,.28],[x0,.656,zRail],[x0,.42,zRail],[x0,deck,zRail]],.0125,teal);
+        rod([x0,.648,-zRail],[x0,.648,zRail],.013,teal);
+        rod([x0,.648,0],[-.201,.571,0],.015,teal);
+        rod([x0,.648,0],[x0,deck,0],.011,teal);
+        for(const s of [-1,1]){
+          const z=s*zRail;
+          rod([-.071,.285,.026*s],[rear,R,.206*s],.014,teal);
+          rod([-.197,.565,.012*s],[b,.317,.198*s],.015,teal);
+          box([(a+b)/2,lo-.023,.18*s],[b-a-.024,.025,.032],teal);
+          box([rear,R+.019,.18*s],[.071,.045,.048],dark);
+          box([(a+b)/2,deck+.004,.304*s],[b-a,.012,.008],teal);
+          // Short, wheel-height mesh panels only, ending before the open tail.
+          const left=rear-.268,right=rear+.268,yTop=.546;
+          tube([[left,deck,z],[left,.473,z],[left+.012,.52,z],[left+.051,yTop,z],[left+.102,yTop,z],
+                [right-.102,yTop,z],[right-.051,yTop,z],[right-.012,.52,z],[right,.473,z],[right,deck,z]],.0115,teal);
+          rod([left,deck+.005,z],[right,deck+.005,z],.005,teal);
+          for(let k=1;k<17;k++){
+            const x=left+(right-left)*k/17;
+            rod([x,deck,z],[x,yTop-(k===1||k===16?.011:0),z],.0018,0x23594d);
+          }
+          for(let k=1;k<7;k++){
+            const y=deck+(yTop-deck)*k/7;
+            rod([left,y,z],[right,y,z],.0018,0x23594d);
+          }
+          for(const x of [left,right,x0])box([x,deck+.002,z],[.038,.005,.027],alloy);
+          // Short curved steel mudguard, hub stays and faded ties at the crown.
+          const guard=new T.TorusGeometry(.281,.009,9,38,2.38);
+          guard.scale(1,1,4.48).rotateZ((Math.PI-2.38)/2);
+          part(guard,mudguard,[rear,R,s*.363]);
+          for(const end of [-1,1]){
+            rod([rear,R,s*.396],[rear+end*.253,R+.121,s*.392],.0035,dark);
+            rod([rear+end*.253,R+.121,s*.392],[rear+end*.253,R+.121,s*.33],.004,dark);
+          }
+          rod([rear-.092,.516,s*.292],[rear-.092,.524,s*.362],.006,dark);
+          for(const dir of [-1,1]){
+            tube([[rear-.125+dir*.017,.508,s*.325],[rear-.104,.53,s*.36],
+                  [rear-.10-dir*.024,.51,s*.405]],.003,dir===1?0xb6736b:0xdfc5a5);
+          }
+          oval([rear-.105,.534,s*.36],[.01,.008,.009],0xd9b89b);
+          tube([[rear-.104,.535,s*.36],[rear-.119,.543,s*.382],[rear-.141,.526,s*.4]],.003,0xb68b7b);
         }
-        // Small painted carton labels. All artwork is drawn locally, no video frames or downloads.
+        // The loading arrangement follows the rear view, with the back third clear.
+        function cartonPrint(lamb){
+          return printSurface(640,544,(p,w,h)=>{
+            const write=(v,x,y,font,color,max=w)=>{
+              p.font=font;p.fillStyle=color;p.fillText(v,x,y,max);
+            };
+            if(lamb){
+              p.fillStyle='#d4c199';p.fillRect(0,0,w,h);
+              const green=p.createLinearGradient(0,0,0,h);
+              green.addColorStop(0,'#40672d');green.addColorStop(.27,'#58863d');green.addColorStop(1,'#457133');
+              p.fillStyle=green;p.fillRect(15,4,618,527);
+              for(let i=0;i<19;i++){p.fillStyle='#d0bc8b';p.fillRect(11,9+i*28,8+random()*8,13);}
+              ['NEW','ZEALAND','LAMB'].forEach((word,i)=>write(word,44,115+i*87,'900 84px Georgia,serif','#eddfa9',397));
+              p.fillStyle='#182129';p.fillRect(487,48,137,214);
+              p.strokeStyle='#ddd6b8';p.lineWidth=3;
+              p.beginPath();p.arc(555,110,39,0,2*Math.PI);p.stroke();
+              p.beginPath();p.moveTo(520,124);p.bezierCurveTo(535,73,578,126,588,84);p.bezierCurveTo(581,134,544,100,520,124);p.fillStyle='#eee2ca';p.fill();
+              p.textAlign='center';
+              ['SILVER','FERN','FARMS'].forEach((v,i)=>write(v,555,180+i*30,'30px Georgia,serif','#eee2ca',119));
+              p.textAlign='left';write('100% MADE IN NEW ZEALAND',42,496,'bold 24px Arial','#1d291b',440);
+              p.fillStyle='#47331f40';p.fillRect(0,0,w,24);
+            }else{
+              p.fillStyle='#edece0';p.fillRect(0,0,w,h);
+              p.fillStyle='#73958265';
+              for(let i=0;i<12;i++)for(let j=0;j<10;j++){
+                const x=(i+.5*(j%2))*57,y=j*58;
+                p.beginPath();p.ellipse(x,y,9,3,-.65,0,tau);p.fill();p.fillRect(x-9,y+4,3,3);
+              }
+              p.fillStyle='#c4ad75df';p.fillRect(260,0,118,132);
+              p.fillStyle='#8a7452';p.beginPath();p.roundRect(256,108,127,37,17);p.fill();
+              p.fillStyle='#393128';p.beginPath();p.roundRect(256,105,127,33,17);p.fill();
+              // Prancing horse, with a flowing tail and a two-colour overprint.
+              p.fillStyle='#11192a';
+              p.fill(new Path2D('M134 254 L145 209 Q149 178 171 173 L170 151 L185 164 L196 150 L199 165 C256 153 248 226 313 241 C361 256 396 205 445 256 C483 272 528 230 557 301 C539 290 558 327 532 343 L529 325 L506 351 L509 323 Q474 315 452 283 Q453 326 428 336 L447 378 L425 420 L411 420 L425 379 L387 342 L355 368 L345 402 L324 402 L333 358 L362 317 Q289 329 257 293 L213 344 L177 368 L166 356 L199 325 L216 285 L176 295 L152 332 L136 325 L151 272 L200 260 Q197 229 185 214 L151 264 Z'));
+              for(let i=0;i<13;i++){
+                const x=203+4*i,y=167+i*4;
+                p.beginPath();p.moveTo(x,y);p.quadraticCurveTo(x+14,y-18,x+43,y+9);p.lineTo(x+1,y+9);p.fill();
+              }
+              p.textAlign='center';p.lineJoin='round';p.font='900 56px Arial,sans-serif';p.lineWidth=6;
+              p.strokeStyle='#eaf0dd';p.strokeText('HONGFA FRUIT',322,313,405);
+              p.fillStyle='#202b57';p.fillText('HONGFA FRUIT',322,313,405);
+              write('鴻　 發',503,109,'bold 32px serif','#84333d');
+              p.strokeStyle='#253160';p.lineWidth=12;p.beginPath();p.moveTo(437,128);p.bezierCurveTo(481,154,527,96,566,128);p.stroke();
+              write('深 圳 市 鴻 發 果 品',303,388,'bold 21px serif','#0c2233',304);
+              p.textAlign='left';write('Grower code                     Packing code',76,439,'16px monospace','#293d43');
+              p.strokeStyle='#26353d';p.lineWidth=1.6;p.strokeRect(68,419,510,96);
+              for(const y of [443,473])p.strokeRect(68,y,510,.2);
+              write('GRADE',76,465,'bold 18px Arial','#26353d');write('Cat 1',77,498,'bold 20px Georgia','#26353d');
+              [48,56,64,72,80,88,100,113,125,138].forEach((v,i)=>{
+                const x=145+i*43;p.strokeRect(x,443,.4,72);write(v,x+5,467,'bold 18px Arial','#233e42');
+              });
+              p.strokeStyle='#ad495a';p.lineWidth=3;p.beginPath();p.ellipse(211,494,9,17,-.1,0,tau);p.stroke();
+            }
+            flecks(p,w,h,8700,['#39241612','#fef6db30','#3a38291b'],2);
+            for(let j=0;j<120;j++){
+              const x=random()*w,y=random()*h;
+              p.fillStyle='#68422049';
+              if(j%2)p.fillRect(x,j%3?0:h-5,random()*17,random()*5);
+              else p.fillRect(j%3?0:w-5,y,random()*6,random()*12);
+            }
+            const v=p.createLinearGradient(0,h-44,0,h);
+            v.addColorStop(0,'#21190000');v.addColorStop(1,'#21190055');p.fillStyle=v;p.fillRect(0,h-44,w,44);
+          });
+        }
         function carton(x,z,depth,width,height,lamb){
-          const paper=lamb?0x799a4a:0xe8e4d6,edge=lamb?0x536d35:0xc2bca7;
+          const paper=lamb?0x6b9546:0xeeeade,edge=lamb?0xc7b78b:0xc4ad75;
           const y=deck+height/2,top=deck+height;
           box([x,y,z],[depth,height,width],paper);
           for(const s of [-1,1])box([x,top+.001,z+s*width*.252],[depth,.003,width*.49],paper);
-          box([x,top+.003,z],[depth,.0015,.029],edge);
-          for(const f of [-1,1])box([x+f*depth*.5,top-.019,z],[.0015,.038,.031],edge);
-          const c=document.createElement('canvas');c.width=512;c.height=448;
-          const p=c.getContext('2d');
-          p.fillStyle=lamb?'#779446':'#eeeada';p.fillRect(0,0,512,448);
-          p.strokeStyle=lamb?'#5b7236':'#bbb29e';p.lineWidth=3;p.strokeRect(5,5,502,438);
+          const ink=cartonPrint(lamb);
+          for(const s of [-1,1]){
+            panel([x+s*(depth/2+.0006),y,z],width,height,ink,s*Math.PI/2);
+            panel([x,y,z+s*(width/2+.0006)],depth,height,ink,s>0?0:Math.PI);
+          }
           if(lamb){
-            p.fillStyle='#f0e7c9';p.font='bold 58px Georgia, serif';
-            ['NEW','ZEALAND','LAMB'].forEach((t,i)=>p.fillText(t,24,122+i*61,332));
-            p.fillStyle='#242e21';p.fillRect(376,65,106,135);
-            p.fillStyle='#e8e7d5';p.font='bold 34px Georgia';p.fillText('NZ',399,126);
-            p.font='17px Arial';p.fillText('EXPORT',395,160);
-            p.font='23px Arial';p.fillText('KEEP FROZEN',24,400);
+            box([x,top-.004,z],[depth+.008,.012,width+.007],edge);
+            box([x,top+.002,z],[depth-.001,.004,width-.003],0x8ba957);
+            box([x,top+.004,z],[depth,.001,width*.13],0x758f46);
           }else{
-            p.fillStyle='#24232b';
-            p.fill(new Path2D('M111 187 Q76 132 60 206 Q42 95 128 132 Q153 91 233 125 Q316 148 341 64 L354 81 L376 64 L375 97 L417 144 L405 162 L371 144 L327 216 L338 281 L316 281 L298 229 L267 283 L245 283 L264 208 L187 201 L146 278 L121 278 L142 212 L94 272 L74 272 Z'));
-            p.textAlign='center';p.lineWidth=7;p.strokeStyle='#f5ecda';p.font='italic bold 57px Georgia';
-            p.strokeText('Horsehead',254,211);p.fillText('Horsehead',254,211);
-            p.font='bold 32px sans-serif';p.fillText('馬　頭　牌',256,331);
-            p.font='17px monospace';p.fillText('FROZEN    •    KEEP AT -18°C',256,401);
-          }
-          for(let n=0;n<4600;n++){
-            p.fillStyle=n%2?'#2f220d16':'#ffffff1c';
-            p.fillRect((n*.61803%1)*512,(n*.41421%1)*448,n%5+1,2);
-          }
-          const map=new T.CanvasTexture(c);map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
-          const print=new T.MeshStandardMaterial({map,roughness:.95});
-          for(const rearFace of [true,false]){
-            const label=new T.Mesh(new T.PlaneGeometry(rearFace?width:depth,height),print);
-            label.position.set(x-(rearFace?depth*.5+.0005:0),y,z+(rearFace?0:width*.5+.0005));
-            if(rearFace)label.rotation.y=-Math.PI/2;
-            bike.add(label);
+            box([x,top+.003,z],[depth,.002,.055],edge);
+            for(const dz of [-.015,.022])box([x,top+.0042,z+dz],[depth,.0006,.002],0xd3bd87);
+            for(const s of [-1,1])box([x-.03,top+.003,z+.085*s],[depth*.56,.001,.014],0xb7806d);
           }
         }
-        carton(-.825,-.142,.353,.225,.197,true);
-        carton(-.808,.12,.413,.263,.292,false);
-        // Red provisions tin and rolled metal seams.
-        const tinBase=deck+.202;
-        rod([-.825,tinBase,-.137],[-.825,tinBase+.111,-.137],.072,0xc52729);
-        for(const y of [tinBase,tinBase+.111])rod([-.825,y,-.137],[-.825,y+.005,-.137],.074,steel);
-        for(const y of [.017,.084])rod([-.825,tinBase+y,-.137],[-.825,tinBase+y+.006,-.137],.0725,0xeab351);
-        oval([-.897,tinBase+.053,-.137],[.002,.021,.037],0xffefc4);
+        carton(-.60,-.151,.373,.232,.18,true);
+        carton(-.61,.126,.453,.304,.287,false);
+        // A shrink-wrapped 2 x 3 drinks pack on the smaller carton.
+        const packX=-.669,packZ=-.151,base=deck+.185;
+        const pack=printSurface(512,400,(p,w,h)=>{
+          const g=p.createLinearGradient(0,0,0,h);
+          g.addColorStop(0,'#9e1222');g.addColorStop(.12,'#ed3647');g.addColorStop(.5,'#c61029');g.addColorStop(1,'#8b1424');
+          p.fillStyle=g;p.fillRect(0,0,w,h);
+          p.fillStyle='#fffbf2';p.textAlign='center';p.font='italic bold 107px "Brush Script MT","Snell Roundhand",Georgia,serif';
+          p.fillText('Coca-Cola',256,217,472);
+          p.fill(new Path2D('M0 235 C177 336 278 151 512 244 C308 186 179 364 0 284 Z'));
+          p.textAlign='left';p.font='bold 25px Arial';p.fillText('6 × 330 mL',38,364);
+          p.fillStyle='#fff9e5';p.fillRect(412,315,39,46);p.fillStyle='#973347';p.fillRect(418,322,27,18);
+          flecks(p,w,h,750,['#5d03121e','#ffebe72d'],2);
+        },.38);
+        for(let j=-1;j<=1;j++)for(const s of [-1,1]){
+          const x=packX+.066*j,z=packZ+.033*s;
+          rod([x,base,z],[x,base+.112,z],.0326,0xb61829);
+          rod([x,base+.112,z],[x,base+.118,z],.032,0xc12939,.028);
+          rod([x,base+.118,z],[x,base+.12,z],.028,steel);
+          oval([x-.005,base+.12,z],[.011,.0018,.006],alloy);
+        }
+        box([packX,base+.055,packZ],[.197,.106,.129],0xbd1022);
+        for(const s of [-1,1]){
+          panel([packX+.099*s,base+.055,packZ],.13,.107,pack,s*Math.PI/2);
+          panel([packX,base+.055,packZ+.066*s],.191,.105,pack,s>0?0:Math.PI);
+        }
+        box([packX,base+.12,packZ],[.195,.002,.103],0xd91a2e);
+        for(const s of [-1,1]){
+          box([packX+.097*s,base+.113,packZ],[.003,.015,.112],0xbb1b27);
+          box([packX,base+.121,packZ+.012*s],[.042,.002,.01],grip);
+        }
       }
       // Seat clamp and rails, narrow racing saddle or wide sprung trike seat.
-      const seat=cargo?.838:giant?.932:.957;
+      const seat=cargo?.835:giant?.932:.957;
       const top=cargo?[-.274,seat-.045,0]:[-.259,seat-.04,0];
       rod(post,top,.013,cargo?rust:steel);
       rod(post,V(...post).lerp(V(...top),.1).toArray(),.021,alloy);
@@ -1474,7 +1659,8 @@ async function main() {
         if(!materials.has(color))materials.set(color,new T.MeshStandardMaterial({
           color,roughness:silver?.28:enamel?.31:.71,metalness:silver?.77:enamel?.23:.06
         }));
-        bike.add(new T.Mesh(g,materials.get(color)));
+        const finish=cargo&&(color===teal||color===mudguard)?weathered(g,color):materials.get(color);
+        bike.add(new T.Mesh(g,finish));
       }
     }
   }
