@@ -209,10 +209,19 @@ async function model(raw,actor=false) {
 
 const pos = (x, y, z) => new T.Vector3(x, z, -y);
 const cycleOffset=.51;
+const roadBikes=new Map();
+// Use the same sampled phase for the bicycle transform and the hand targets.
+// The grip closes before the bike tips and opens only once it rests on the wall.
+function showBike(b,t=0){
+  const a=b.angle*(1-T.MathUtils.smoothstep(t,.44,1.20));
+  b.bike.rotation.x=a;
+  b.bike.position.y=b.height(a);
+}
+function resetBikes(){for(const b of roadBikes.values())showBike(b)}
 const parkedCycles=[
-  {kind:'giant',x:-2.79,z:2.556,lean:.064},
-  {kind:'wine',x:-4.64,z:2.595,lean:.041},
-  {kind:'cargo',x:-6.77,z:2.431,lean:0}
+  {kind:'giant',x:-2.79,z:2.556},
+  {kind:'wine',x:-4.64,z:2.595},
+  {kind:'cargo',x:-6.77,z:2.431}
 ].map(bike=>({...bike,x:bike.x+cycleOffset}));
 const views = {
   bike:innerWidth<innerHeight
@@ -821,6 +830,23 @@ function rigActor(source,index){
       }
       reach(sides[0],held,p.carry?1:grab,vec(.38,-1+.94*sip,.54));
     }
+    const cycle=roadBikes.get(p.bikeKind);
+    if(cycle&&!p.bikeApproach){
+      const t=p.bikeTime||0,grip=T.MathUtils.smoothstep(t,0,.44);
+      const giant=p.bikeKind==='giant',bike=cycle.bike;
+      const lean=1-T.MathUtils.smoothstep(t,.44,1.2);
+      chest.rotation.x+=grip*(.31+.11*lean);
+      neck.rotation.x+=grip*.18;
+      // Right palm on the saddle, left palm around the near side of the bar.
+      for(const side of sides){
+        const hand=side.s<0?new T.Vector3(-.244,giant?.964:.989,-.024):
+          new T.Vector3(.422,.951,-.139);
+        const target=chest.worldToLocal(bike.localToWorld(hand));
+        const axis=target.clone().sub(side.shoulder.position).normalize();
+        target.addScaledVector(axis,-.085);
+        reach(side,target,grip,axis,1.1);
+      }
+    }
     if(p.press>0&&p.panel){
       const target=chest.worldToLocal(p.panel.clone());
       const side=target.x<0&&!p.carry?sides[0]:sides[1];
@@ -970,6 +996,8 @@ function legSupport(p,s,along,cycle,amount){
   return T.MathUtils.lerp(base,T.MathUtils.lerp(start,end,ease),amount);
 }
 function placeActor(p,stride=0,amount=0){
+  const bike=roadBikes.get(p.bikeKind);
+  if(bike)showBike(bike,p.bikeApproach?0:p.bikeTime);
   if(!p.rig)return;
   const v=p.rig.visual;
   // Use the lower planted foot as support when straddling a stair.
@@ -981,7 +1009,7 @@ function placeActor(p,stride=0,amount=0){
   const ground=Math.min(...heights);
   v.position.set(p.x,ground,-p.y);v.rotation.y=rad(p.r);
   v.userData.stride=stride;v.userData.gait=amount;
-  p.rig.pose(p.sit&&p.pose===4||p.carry||p.press||p.grab?0:p.pose,stride,amount,p);
+  p.rig.pose(p.sit&&p.pose===4||p.carry||p.press||p.grab||p.bikeKind?0:p.pose,stride,amount,p);
   p.rig.actions(p);
 }
 
@@ -1289,7 +1317,73 @@ async function main() {
   const geometry=await model(sceneData);
   sceneData=null;
   scene.add(geometry);findTreads(geometry);
-  // Three static, full-scale bikes. Build in local metres, along +X.
+  // Roll about the line through the tyre contact patches. The GIANT's
+  // lower drop meets the rail first, the higher bar ends meet plaster.
+  function registerRoadBike(kind,bike,batches){
+    const rim=.0135,ground=bike.position.y;
+    const height=a=>ground+rim*(1-Math.cos(a));
+    const points=[];
+    for(const {p} of batches.values()){
+      for(let i=0;i<p.length;i+=3)if(p[i+2]>.12&&p[i+1]>.68)points.push([p[i+1],p[i+2]]);
+    }
+    function touches(a){
+      const c=Math.cos(a),s=Math.sin(a),base=height(a);
+      return points.some(([y,z])=>{
+        const depth=bike.position.z+y*s+z*c;
+        return depth>=2.926||Math.hypot(base+y*c-z*s-.53,depth-2.858)<=.024;
+      });
+    }
+    let lo=0,hi=.22;
+    for(let i=0;i<15;i++){
+      const mid=(lo+hi)/2;
+      if(touches(mid))hi=mid;else lo=mid;
+    }
+    const state={bike,angle:lo,height};
+    bike.rotation.x=lo;bike.position.y=height(lo);
+    roadBikes.set(kind,state);
+  }
+  function letGo(v){
+    const b=roadBikes.get(v?.bikeKind);
+    if(b)showBike(b);
+    delete v.bikeKind;delete v.bikeTime;delete v.bikeRelease;delete v.bikeApproach;
+  }
+  function handleBike(v,id){
+    if(id.startsWith('park-')){
+      v.bikeRelease=true;return;
+    }
+    const kind=id.slice(5),b=roadBikes.get(kind);
+    if(!b||v.bikeKind)return;
+    const x=b.bike.position.x+.067,y=.424-b.bike.position.z;
+    const dist=Math.hypot(v.x-x,v.y-y);
+    const turn=angleDelta(v.r,0);
+    v.bikeKind=kind;v.bikeTime=0;v.bikeRelease=false;
+    v.bikeApproach=[v.x,v.y,v.r,turn,Math.max(.28,dist*1.42,Math.abs(turn)/250),v.stride||0];
+    v.gait=0;v.speed=0;delete v.joints;
+    keys.clear();releaseStick();dirty=true;
+  }
+  function advanceBike(v,dt){
+    const b=roadBikes.get(v.bikeKind);
+    if(!b)return;
+    if(steering.lengthSq()||['w','a','s','d'].some(k=>keys.has(k)))v.bikeRelease=true;
+    if(!v.bikeRelease&&!v.bikeApproach&&v.bikeTime===1.20)return;
+    if(v.bikeApproach){
+      if(v.bikeRelease){letGo(v);v.gait=0;dirty=true;return}
+      const [sx,sy,sr,turn,duration,stride0]=v.bikeApproach;
+      v.bikeTime=Math.min(duration,v.bikeTime+dt);
+      const phase=v.bikeTime/duration,u=T.MathUtils.smoothstep(phase,0,1);
+      v.x=T.MathUtils.lerp(sx,b.bike.position.x+.067,u);
+      v.y=T.MathUtils.lerp(sy,.424-b.bike.position.z,u);
+      v.r=wrapAngle(sr+u*turn);
+      const distance=Math.hypot(v.x-sx,v.y-sy)+Math.abs(rad(turn))*u*.10;
+      v.gait=.78*Math.sin(Math.PI*phase);v.stride=stride0+distance/.77;
+      if(phase===1){delete v.bikeApproach;v.bikeTime=0;v.gait=0}
+    }else{
+      v.bikeTime=T.MathUtils.clamp(v.bikeTime+(v.bikeRelease?-dt:dt),0,1.20);
+      if(v.bikeRelease&&v.bikeTime===0)letGo(v);
+    }
+    dirty=true;
+  }
+  // Three full-scale bikes. Build in local metres, along +X.
   // Batch tubes, spokes and wheel guards into one indexed surface per finish.
   function parkCycles(){
     const V=(...a)=>new T.Vector3(...a),up=V(0,1,0),tau=2*Math.PI;
@@ -1302,10 +1396,10 @@ async function main() {
     ctx.fillStyle=fade;ctx.fillRect(0,0,64,64);
     const shadow=new T.MeshBasicMaterial({map:new T.CanvasTexture(canvas),transparent:true,depthWrite:false});
     const plane=new T.PlaneGeometry(1,1);
-    for(const {kind,x,z,lean} of parkedCycles){
+    for(const {kind,x,z} of parkedCycles){
       const cargo=kind==='cargo',giant=kind==='giant',paint=cargo?teal:giant?white:wine;
       const bike=new T.Group(),batches=new Map();
-      bike.name='Market · '+kind;bike.position.set(x,-.248,z);bike.rotation.x=lean;
+      bike.name='Market · '+kind;bike.position.set(x,-.248,z);
       // Turn the open end of the delivery bed towards the shop.
       if(cargo)bike.rotation.y=Math.PI;
       scene.add(bike);
@@ -1505,9 +1599,6 @@ async function main() {
             rod([.413,.594,.038*s],[.41,.606,.037*s],.0149,white);
           }
         }
-        const foot=[-.413,-.216*Math.tan(lean)+.004,-.216];
-        rod([-.31,.315,-.033],foot,.006,alloy);
-        oval(foot,[.019,.006,.01],rubber);
         rod([.39,.702,0],[.38,.729,0],.026,steel);
         rod(head,[.32,.90,0],.015,steel);
         rod([.339,.835,0],[.333,.855,0],.023,dark);
@@ -1771,6 +1862,7 @@ async function main() {
           box([pedal[0],pedal[1],s*.119+side*.041],[.068,.022,.012],rubber);
         }
       }
+      if(!cargo)registerRoadBike(kind,bike,batches);
       for(const [color,b] of batches){
         const g=new T.BufferGeometry();
         g.setAttribute('position',new T.Float32BufferAttribute(b.p,3));
@@ -5357,6 +5449,12 @@ function mountActorVisibility({trigger, panel, actors, change}) {
       options.push([id,d-.54*aim+bonus]);
     }
     if(p.carry)return ['drop','drink'];
+    if(p.bikeKind)return p.bikeRelease||p.bikeApproach||p.bikeTime<1.20?[]:['park-'+p.bikeKind];
+    for(const [kind,b] of roadBikes){
+      const target=b.bike.position.clone().add(new T.Vector3(.067,.92,0));
+      if(Math.abs(at.x-target.x)<.79&&at.z<target.z&&canWalk(target.x,target.z-.424))
+        add('lift-'+kind,target,1.06);
+    }
     for(const id of ['chair','stool','ledge'])if(canSit(id,at)){
       const s=seatPos(id,at);s.y=id==='ledge'?0:.53;
       add(id,s,1.5,id==='ledge'?.19:0);
@@ -5486,16 +5584,20 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   }
   function interact(id=actionsHere()[0]){
     if(!player)return;
-    if(!id&&!studioOn&&!overview)notifyShot('行近門口、座椅、水樽、燈飾或𨋢掣再撳 E');
+    if(!id&&player.bikeKind)return;
+    if(!id&&!studioOn&&!overview)notifyShot('行近單車、門口、座椅、水樽、燈飾或𨋢掣再撳 E');
     if(!id||studioOn||overview||seatMotion||exchange||pressTime||drinkTime)return;
     if(camera.userData.focus)changeFocus();
-    if(id==='lift')callLift();
+    if(/^(lift|park)-/.test(id)){
+      if(!actionsHere().includes(id))return;
+      handleBike(player,id);
+    }else if(id==='lift')callLift();
     else if(id==='tree')switchTree();
     else if(id==='drink')drink();
     else if(id==='drop'||id==='take')moveWater();
     else sitDown(id);
   }
-  const prompts={ledge:'坐門口台階',tree:'燈飾',lift:'撳𨋢',chair:'坐辦公椅',stool:'坐木凳',stand:'企起身',take:'拎水',drink:'飲水',drop:'放低水樽'};
+  const prompts={'lift-giant':'扶正 GIANT','lift-wine':'扶正酒紅單車','park-giant':'靠欄泊車','park-wine':'靠牆泊車',ledge:'坐門口台階',tree:'燈飾',lift:'撳𨋢',chair:'坐辦公椅',stool:'坐木凳',stand:'企起身',take:'拎水',drink:'飲水',drop:'放低水樽'};
   function actionLabel(i,id){
     if(i===0)return 'E · ';
     if(i===1)return id==='drink'?'⌘E / F · ':'⌘E · ';
@@ -5524,7 +5626,10 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     if(!a||!studioOn||quickPlan||!id)return;
     a.hold=false;
     const v=a.value,at=pos(v.x,v.y,1.44);
-    if(id==='tree'){
+    if(/^(lift|park)-/.test(id)){
+      if(!studioActions().includes(id))return;
+      releaseFrame();handleBike(v,id);
+    }else if(id==='tree'){
       if(festive&&seasonTree)festiveLit=!festiveLit;else tree.lit=!tree.lit;
       treeLights(0);
     }else if(id==='lift'){
@@ -5571,6 +5676,7 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     dirty=true;
   }
   function camActStep(v,dt){
+    if(v.bikeKind){advanceBike(v,dt);return}
     rotateSeated(v,dt);
     if(v.seat&&(v.rise||v.sit<1)){
       v.sit=T.MathUtils.clamp(v.sit+(v.rise?-1:1)*dt/.62,0,1);
@@ -5618,17 +5724,17 @@ function mountActorVisibility({trigger, panel, actors, change}) {
     }
     const id=studioActions()[0];
     if(id)studioAction(id);
-    else notifyShot('行近門口、座椅、水樽、燈飾或𨋢掣再撳 E');
+    else if(!actorTake().value.bikeKind)notifyShot('行近單車、門口、座椅、水樽、燈飾或𨋢掣再撳 E');
   }
   function releasePlayer(){
-    if(player)placeActor(player);
+    if(player){letGo(player);placeActor(player)}
     player=null;freeView=null;gait=0;playerUI();
   }
   function switchTo(p){
     if(studioOn||overview||seatMotion||exchange||drinkTime||pressTime)return;
     if(!player&&camera.userData.focus)changeFocus();
     if(!player)freeView={at:camera.position.clone(),q:camera.quaternion.clone(),fov:standardFov,label:caption.textContent};
-    if(player)placeActor(player);
+    if(player){letGo(player);placeActor(player)}
     player=p;walking.speed=0;gait=0;stride=0;keys.clear();releaseStick();details.value='';
     if(player){
       const v=p.seat?pos(p.x,p.y,p.seat==='ledge'?.81:p.seat==='chair'?1.09:1.25):safeSpot(pos(p.x,p.y,1.44+streetLevel(-p.y)));
@@ -5704,6 +5810,12 @@ function mountActorVisibility({trigger, panel, actors, change}) {
   function advancePlayer(dt){
     if(!player||studioOn||overview||seatMotion||player.seat||pressTime||exchange){
       walking.speed=0;return;
+    }
+    if(player.bikeKind){
+      advanceBike(player,dt);walking.speed=0;
+      camera.position.x=player.x;camera.position.z=-player.y;
+      gait=player.gait||0;stride=player.stride||0;
+      placeActor(player,stride,gait);return;
     }
     if(!walking.speed&&!gait&&!steering.lengthSq()&&!keys.size)return;
     const p=player;
@@ -6668,6 +6780,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(parkedStage&&!staticRoles[parkedStage.id])staticRoles[parkedStage.id]=parkedStage;
   }
   function actorVisibility(flags){
+    resetBikes();
     for(const p of cast)if(p.rig)p.rig.visual.visible=!flags?.[p.id]?.off;
     if(holder?.id&&holder!==visitor&&!exchange)waterRoot.visible=!flags?.[holder.id]?.off;
     if(!holder&&!exchange&&!placed&&waterRoot.visible){
@@ -6744,7 +6857,9 @@ function enhanceStill({width:w,height:h,data}) {
       const mixChair=k=>T.MathUtils.lerp(chair[k]||0,b.office[k]||0,u);
       chair={x:mixChair('x'),y:mixChair('y'),r:wrapAngle(chair.r+angleDelta(chair.r,b.office.r)*u),roll:mixChair('roll')};
     }
-    return {office:chair,joints,seat:a.seat,drive:mix('drive'),sit:mix('sit'),origin:a.origin,goal:a.goal,carry:!!a.carry,sip:mix('sip'),press:mix('press'),button:a.button,bottle:a.bottle,x:mix('x'),y:mix('y'),r:a.r+((b.r-a.r+540)%360-180)*u,
+    const bike=a.bikeKind?{bikeKind:a.bikeKind,bikeApproach:a.bikeApproach,bikeRelease:a.bikeRelease,
+      bikeTime:a.bikeApproach&&!b.bikeApproach?a.bikeTime:mix('bikeTime')}:{};
+    return {...bike,office:chair,joints,seat:a.seat,drive:mix('drive'),sit:mix('sit'),origin:a.origin,goal:a.goal,carry:!!a.carry,sip:mix('sip'),press:mix('press'),button:a.button,bottle:a.bottle,x:mix('x'),y:mix('y'),r:a.r+((b.r-a.r+540)%360-180)*u,
       stride:mix('stride'),gait:ended?0:mix('gait'),pose:a.pose};
   }
   function staticRole(list,stage){
@@ -7047,7 +7162,7 @@ function enhanceStill({width:w,height:h,data}) {
     if(bar)bar.style.width=100*(t-movement.start)/timeline()+'%';
   }
   function stepPerformer({value:v,p,view},dt){
-    if(v.seat){v.speed=0;return}
+    if(v.seat||v.bikeKind){v.speed=0;return}
     locomotion(v,p,view.rotation.y,dt);
   }
   function finishMovement(){
@@ -7660,6 +7775,7 @@ function enhanceStill({width:w,height:h,data}) {
     for(const {id,x,y,r} of state.props||[]){
       const p=catalog[id];if(p&&!p.actor)Object.assign(p,{x,y,r});
     }
+    for(const p of cast)letGo(p);
     for(const {id,returnPoint,returnQ,...value} of state.actors){
       const p=catalog[id];if(!p?.actor)continue;
       Object.assign(p,value);
