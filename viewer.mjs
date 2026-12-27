@@ -188,7 +188,8 @@ const views = {
     :[pos(-4.52,-.32,1.02),pos(-4.72,-2.50,.32),'左邊欄杆 · 三部車',T.MathUtils.radToDeg(2*Math.atan(1.42/Math.max(1.12,innerWidth/innerHeight)))],
   giant:[pos(-2.19,-.61,.77),pos(-2.79,-2.55,.29),'紅白 GIANT',mobile?62:42],
   wine:[pos(-4.19,-.56,.75),pos(-4.65,-2.59,.26),'酒紅單車',mobile?62:42],
-  cargo:[pos(-5.68,-.40,1.18),pos(-6.63,-2.45,.34),'青綠三輪車',mobile?65:45],
+  cargo:[pos(-5.20,-.57,1.01),pos(-6.42,-2.45,.225),'青綠送貨三輪車',mobile?55:44],
+  delivery:[pos(-4.66,-1.89,.685),pos(-5.78,-2.451,.267),'三輪車 · 送貨紙箱',mobile?56:39],
   front: [pos(0,-2.64,1.00), pos(0,1.33,1.02), '街市走廊', mobile?77:61],
   sign: [pos(0,-2.58,2.06), pos(0,-.215,3.015), '門口招牌', 49],
   inside: [pos(.15,.43,1.57), pos(.15,4.04,1.48), '舖內'],
@@ -1220,10 +1221,12 @@ async function main() {
       const cargo=kind==='cargo',giant=kind==='giant',paint=cargo?teal:giant?white:wine;
       const bike=new T.Group(),batches=new Map();
       bike.name='Market · '+kind;bike.position.set(x,-.248,z);bike.rotation.x=lean;
+      // Turn the open end of the delivery bed towards the shop.
+      if(cargo)bike.rotation.y=Math.PI;
       scene.add(bike);
       function shade(dx,dz,w,h){
         const m=new T.Mesh(plane,shadow);
-        m.rotation.x=-Math.PI/2;m.position.set(x+dx,-.245,z+dz);m.scale.set(w,h,1);scene.add(m);
+        m.rotation.x=-Math.PI/2;m.position.set(x+(cargo?-dx:dx),-.245,z+dz);m.scale.set(w,h,1);scene.add(m);
       }
       shade(0,0,2.16,cargo?.81:.45);
       function part(g,c,center){
@@ -1251,13 +1254,14 @@ async function main() {
         const pen=map.getContext('2d');pen.font='italic 900 132px Arial, sans-serif';
         pen.scale(962/pen.measureText(text).width,1);pen.fillStyle=ink;pen.fillText(text,8,126);
         const tex=new T.CanvasTexture(map);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=4;
-        const u=V(...a),v=V(...b),len=u.distanceTo(v),axis=v.clone().sub(u).normalize();
-        const across=V(0,0,-1).cross(axis),g=new T.PlaneGeometry(1,1,1,16);
+        const face=cargo?1:-1;
+        const u=V(...(cargo?b:a)),v=V(...(cargo?a:b)),len=u.distanceTo(v),axis=v.clone().sub(u).normalize();
+        const across=V(0,0,face).cross(axis),g=new T.PlaneGeometry(1,1,1,16);
         const pos=g.attributes.position;
         for(let i=0;i<pos.count;i++){
           const angle=pos.getY(i)*2.15;
           const p=u.clone().addScaledVector(axis,(pos.getX(i)+.5)*len).addScaledVector(across,r*Math.sin(angle));
-          pos.setXYZ(i,p.x,p.y,p.z-r*Math.cos(angle));
+          pos.setXYZ(i,p.x,p.y,p.z+face*r*Math.cos(angle));
         }
         g.computeVertexNormals();
         bike.add(new T.Mesh(g,new T.MeshStandardMaterial({map:tex,transparent:true,depthWrite:false,roughness:.4})));
@@ -1343,7 +1347,7 @@ async function main() {
           }
         }
       }else{
-        // Step-through delivery trike with tall swept bars, rear axle and welded mesh box.
+        // Step-through delivery trike with tall swept bars, rear axle and an open-backed delivery bed.
         rod([.416,.529,0],head,.023,teal);
         tube([crank,[.131,.311,0],[.274,.437,0],[.4,.579,0]],.026,teal);
         tube([[-.142,.445,0],[.062,.442,0],[.213,.456,0],[.277,.447,0]],.011,teal);
@@ -1364,35 +1368,85 @@ async function main() {
         rod([.351,.678,0],[.346,.705,0],.021,steel);
         oval([.297,1.082,-.251],[.029,.021,.029],0xfa64ac);
         rod([.297,1.055,-.251],[.297,1.066,-.251],.028,dark);
-        const a=-1.034,b=-.346,w=.274,lo=.336,hi=.743;
-        box([-.69,lo,0],[b-a,.021,.558],teal);
+        // The rear is open so the boxes can slide out. The side rails stop at the mudguards.
+        const a=-1.034,b=-.346,w=.274,lo=.336,hi=.737,deck=lo+.011;
+        box([(a+b)/2,lo,0],[b-a,.022,.558],teal);
+        box([a+.008,lo-.014,0],[.019,.023,.566],teal);
         for(const s of [-1,1]){
-          for(const x of [a,b]){
-            rod([x,lo,w*s],[x,hi,w*s],.013,teal);
-            rod([x,hi-.047,w*s],[x,hi-.024,w*s],.0133,rust);
+          const z=s*w;
+          rod([b,lo,z],[b,hi,z],.013,teal);
+          rod([a,lo,z],[a,hi,z],.012,teal);
+          rod([b,hi-.047,z],[b,hi-.024,z],.0133,rust);
+          for(let j=1;j<13;j++){
+            const x=a+(b-a)*j/13;
+            rod([x,lo,z],[x,hi,z],.0022,teal);
           }
-          for(let j=0;j<=16;j++){
-            const x=a+(b-a)*j/16;
-            rod([x,lo,s*w],[x,hi,s*w],.0026,teal);
+          for(let j=0;j<=7;j++){
+            const y=lo+(hi-lo)*j/7;
+            rod([a,y,z],[b,y,z],j===0||j===7?.009:.0022,teal);
           }
-          for(let j=0;j<=12;j++){
-            const t=w*(j/6-1),x=s===1?a:b;
-            rod([x,lo,t],[x,hi,t],.0026,teal);
+          const guard=new T.TorusGeometry(.28,.013,8,30,2.63);
+          guard.scale(1,1,2.66).rotateZ(.25);part(guard,0x494546,[rear,R,s*.337]);
+          for(const end of [-1,1]){
+            rod([rear,R,s*.369],[rear+end*.25,R+.108,s*.366],.0045,alloy);
+            rod([rear+end*.25,R+.108,s*.366],[rear+end*.25,R+.108,s*.31],.0045,alloy);
           }
-          for(let j=0;j<=9;j++){
-            const y=lo+(hi-lo)*j/9,r=j===0||j===9?.009:.0026,x=s===1?a:b;
-            rod([a,y,s*w],[b,y,s*w],r,teal);
-            rod([x,y,-w],[x,y,w],r,teal);
-          }
-          const guard=new T.TorusGeometry(.278,.019,8,30,2.63);
-          guard.scale(1,1,1.92).rotateZ(.25);part(guard,rust,[rear,R,s*.337]);
-          rod([rear,R,s*.332],[rear-.251,R+.089,s*.33],.0055,alloy);
+          box([rear-.27,.37,s*.337],[.012,.022,.049],0xb72a24);
         }
-        for(let k=0;k<42;k++){
+        for(const y of [lo,lo+.137,lo+.27,hi])rod([b,y,-w],[b,y,w],.01,teal);
+        for(let k=0;k<44;k++){
           const t=k*.381966%1;
-          box([a+.022+t*.641,lo+.011,.231*Math.sin(27*k)],[.014+.041*t,.001,.003],k%2?rust:alloy);
+          box([a+.022+t*.641,deck+.0002,.231*Math.sin(27*k)],[.014+.041*t,.001,.003],k%2?rust:alloy);
         }
-        for(let k=0;k<9;k++)rod([a+.036+k*.071,hi,-w],[a+.048+k*.071,hi,-w],.0094,rust);
+        for(let k=0;k<8;k++)rod([a+.036+k*.084,hi,w],[a+.048+k*.084,hi,w],.0094,rust);
+        // Small painted carton labels. All artwork is drawn locally, no video frames or downloads.
+        function carton(x,z,depth,width,height,lamb){
+          const paper=lamb?0x799a4a:0xe8e4d6,edge=lamb?0x536d35:0xc2bca7;
+          const y=deck+height/2,top=deck+height;
+          box([x,y,z],[depth,height,width],paper);
+          for(const s of [-1,1])box([x,top+.001,z+s*width*.252],[depth,.003,width*.49],paper);
+          box([x,top+.003,z],[depth,.0015,.029],edge);
+          for(const f of [-1,1])box([x+f*depth*.5,top-.019,z],[.0015,.038,.031],edge);
+          const c=document.createElement('canvas');c.width=512;c.height=448;
+          const p=c.getContext('2d');
+          p.fillStyle=lamb?'#779446':'#eeeada';p.fillRect(0,0,512,448);
+          p.strokeStyle=lamb?'#5b7236':'#bbb29e';p.lineWidth=3;p.strokeRect(5,5,502,438);
+          if(lamb){
+            p.fillStyle='#f0e7c9';p.font='bold 58px Georgia, serif';
+            ['NEW','ZEALAND','LAMB'].forEach((t,i)=>p.fillText(t,24,122+i*61,332));
+            p.fillStyle='#242e21';p.fillRect(376,65,106,135);
+            p.fillStyle='#e8e7d5';p.font='bold 34px Georgia';p.fillText('NZ',399,126);
+            p.font='17px Arial';p.fillText('EXPORT',395,160);
+            p.font='23px Arial';p.fillText('KEEP FROZEN',24,400);
+          }else{
+            p.fillStyle='#24232b';
+            p.fill(new Path2D('M111 187 Q76 132 60 206 Q42 95 128 132 Q153 91 233 125 Q316 148 341 64 L354 81 L376 64 L375 97 L417 144 L405 162 L371 144 L327 216 L338 281 L316 281 L298 229 L267 283 L245 283 L264 208 L187 201 L146 278 L121 278 L142 212 L94 272 L74 272 Z'));
+            p.textAlign='center';p.lineWidth=7;p.strokeStyle='#f5ecda';p.font='italic bold 57px Georgia';
+            p.strokeText('Horsehead',254,211);p.fillText('Horsehead',254,211);
+            p.font='bold 32px sans-serif';p.fillText('馬　頭　牌',256,331);
+            p.font='17px monospace';p.fillText('FROZEN    •    KEEP AT -18°C',256,401);
+          }
+          for(let n=0;n<4600;n++){
+            p.fillStyle=n%2?'#2f220d16':'#ffffff1c';
+            p.fillRect((n*.61803%1)*512,(n*.41421%1)*448,n%5+1,2);
+          }
+          const map=new T.CanvasTexture(c);map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
+          const print=new T.MeshStandardMaterial({map,roughness:.95});
+          for(const rearFace of [true,false]){
+            const label=new T.Mesh(new T.PlaneGeometry(rearFace?width:depth,height),print);
+            label.position.set(x-(rearFace?depth*.5+.0005:0),y,z+(rearFace?0:width*.5+.0005));
+            if(rearFace)label.rotation.y=-Math.PI/2;
+            bike.add(label);
+          }
+        }
+        carton(-.825,-.142,.353,.225,.197,true);
+        carton(-.808,.12,.413,.263,.292,false);
+        // Red provisions tin and rolled metal seams.
+        const tinBase=deck+.202;
+        rod([-.825,tinBase,-.137],[-.825,tinBase+.111,-.137],.072,0xc52729);
+        for(const y of [tinBase,tinBase+.111])rod([-.825,y,-.137],[-.825,y+.005,-.137],.074,steel);
+        for(const y of [.017,.084])rod([-.825,tinBase+y,-.137],[-.825,tinBase+y+.006,-.137],.0725,0xeab351);
+        oval([-.897,tinBase+.053,-.137],[.002,.021,.037],0xffefc4);
         tube([[-.21,.614,-.013],[-.276,.638,-.068],[-.364,.7,-.071],[-.351,.767,-.045]],.022,grip);
       }
       // Seat clamp and rails, narrow racing saddle or wide sprung trike seat.
